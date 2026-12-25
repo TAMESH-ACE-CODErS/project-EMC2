@@ -106,32 +106,44 @@ def _clean_exc_text(exc: Exception | str, limit: int = 800) -> str:
 
 
 class _YdlLogCollector:
-    """Collect yt-dlp messages so failures can surface the real cause."""
+    """Collect yt-dlp messages so failures can surface the real cause.
+
+    Warnings/errors are mirrored to the emc2.ingest logger so the backend
+    terminal sees the real yt-dlp lines, not just the final HTTP error.
+    """
 
     def __init__(self) -> None:
-        self.messages: list[str] = []
+        self.important: list[str] = []  # warnings + errors
+        self.recent: list[str] = []     # every debug line, small ring
 
-    def _add(self, msg: str) -> None:
-        clean = _ANSI_RE.sub("", str(msg)).strip()
+    @staticmethod
+    def _clean(msg: str) -> str:
+        return _ANSI_RE.sub("", str(msg)).strip()
+
+    def _add(self, target: list[str], msg: str, limit: int = 30) -> None:
+        clean = self._clean(msg)
         if clean:
-            self.messages.append(clean[-500:])
-            if len(self.messages) > 30:
-                self.messages = self.messages[-30:]
+            target.append(clean[-500:])
+            del target[:-limit]
 
     def debug(self, msg: str) -> None:
-        # yt-dlp sends verbose/debug here; keep only useful lines.
-        low = msg.lower()
-        if any(k in low for k in ("error", "warning", "unable", "failed", "extractor", "youtube", "ffmpeg", "node")):
-            self._add(msg)
+        self._add(self.recent, msg, limit=20)
 
     def warning(self, msg: str) -> None:
-        self._add(f"WARNING: {msg}")
+        clean = self._clean(msg)
+        if clean:
+            self.important.append(f"WARNING: {clean}"[-500:])
+            log.warning("[yt-dlp] %s", clean)
 
     def error(self, msg: str) -> None:
-        self._add(f"ERROR: {msg}")
+        clean = self._clean(msg)
+        if clean:
+            self.important.append(f"ERROR: {clean}"[-500:])
+            log.error("[yt-dlp] %s", clean)
 
     def text(self) -> str:
-        return " | ".join(self.messages)[-1200:]
+        msgs = self.important[-6:] or self.recent[-6:]
+        return " | ".join(msgs)[-1200:]
 
 
 def _is_ffmpeg_merge_error(exc: Exception) -> bool:
@@ -271,6 +283,9 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
         "merge_output_format": "mp4",
         "noplaylist": True,
+        # Raise real DownloadError/ExtractorError instead of returning None.
+        "ignoreerrors": False,
+        "extract_flat": False,
         "quiet": True,
         "no_warnings": False,
         "download_archive": str(ARCHIVE_FILE),
@@ -304,9 +319,12 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
                 if tail:
                     detail += f" yt-dlp: {tail}"
                 else:
-                    detail += " No exception was raised; extractor returned no data."
+                    detail += (" No exception was raised; extractor returned no data."
+                               " Common causes: JS-challenge/signature failure (install Node.js),"
+                               " no formats available for this video, or an outdated yt-dlp"
+                               " (update it in .venv).")
                 log.error("[EMC2 INGEST] %s", detail)
-                raise IngestError("download_failed", detail)
+                raise IngestError("extract_empty", detail)
             if info.get("_type") == "playlist":
                 entries = [e for e in info.get("entries", []) if e]
                 if not entries:
@@ -323,8 +341,20 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
 
     try:
         info, filepath = _extract_with(opts)
-    except IngestError:
-        raise
+    except IngestError as exc:
+        if exc.code != "extract_empty":
+            raise
+        # Empty extraction (no exception): some videos fail format negotiation
+        # but a plain pre-merged single file still works. Retry once, keep the
+        # first real cause if this also fails.
+        log.warning("[EMC2 INGEST] empty extraction for %s; retrying once with plain format", clean_url)
+        ydl_log.important.clear()
+        simple_opts = {k: v for k, v in opts.items() if k != "merge_output_format"}
+        simple_opts["format"] = "b[height<=1080]/b/best"
+        try:
+            info, filepath = _extract_with(simple_opts)
+        except Exception:
+            raise exc
     except Exception as exc:
         log.error("[EMC2 INGEST] yt-dlp extract failed for %s (node=%s ffmpeg=%s)",
                   clean_url, node_exe or "missing", ffmpeg_location or "missing", exc_info=True)

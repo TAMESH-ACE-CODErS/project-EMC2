@@ -465,8 +465,9 @@ input[type="checkbox"] { accent-color: var(--gold); width: 14px; height: 14px; c
 
 /* ---------- Sources view ---------- */
 .split-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
-.detail-grid > div { display: flex; flex-direction: column; gap: 2px; }
+.detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+.detail-grid > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.detail-grid b { overflow-wrap: anywhere; }
 .checklist { display: flex; flex-direction: column; gap: 8px; }
 .checklist-row { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--line-soft); background: var(--bg); border-radius: var(--radius); }
 .checklist-row svg { flex-shrink: 0; margin-top: 2px; }

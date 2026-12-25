@@ -7,7 +7,7 @@ from pathlib import Path
 from backend.intelligence.boundaries import detect_moments, snap_boundaries
 from backend.intelligence.genre import score_genres
 from backend.intelligence.quality import boundary_quality, context_completeness
-from backend.ingest.downloader import classify_ytdlp_error, normalize_media_url
+from backend.ingest.downloader import _YdlLogCollector, classify_ytdlp_error, normalize_media_url
 from backend.jobs import clip_filename
 from backend.media import ffmpeg_cmds as c
 from backend.media.watermark import hex_to_rgb, watermark_xy
@@ -121,6 +121,22 @@ def test_genre_and_quality_scoring():
 def test_normalize_youtube_share_url():
     url = "https://youtu.be/53hNjHwu_yQ?si=Fn1JlwCXqlekFt5P"
     assert normalize_media_url(url) == "https://www.youtube.com/watch?v=53hNjHwu_yQ"
+
+
+def test_ydl_log_collector_prefers_warnings_and_errors():
+    col = _YdlLogCollector()
+    for i in range(30):
+        col.debug(f"progress line {i}")
+    col.warning("No supported JavaScript runtime could be found")
+    col.error("unable to extract video data")
+    text = col.text()
+    assert "JavaScript runtime" in text
+    assert "unable to extract video data" in text
+    assert "progress line 29" not in text  # debug noise never beats real errors
+    # debug-only capture still surfaces something
+    col2 = _YdlLogCollector()
+    col2.debug("only a debug line")
+    assert "only a debug line" in col2.text()
 
 
 def test_normalize_youtube_shorts_url():
