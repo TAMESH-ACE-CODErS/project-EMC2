@@ -124,7 +124,7 @@ if (Test-Path $EnvFile) {
     }
 }
 if ([Environment]::GetEnvironmentVariable('EMC2_KILL_SWITCH') -eq '1') {
-    Write-Err 'EMC2_KILL_SWITCH=1 — automation and publishing are disabled. Set it to 0 to resume.'
+    Write-Err 'EMC2_KILL_SWITCH=1 - automation and publishing are disabled. Set it to 0 to resume.'
 }
 
 # 4. Frontend dependencies
@@ -184,12 +184,12 @@ try {
     }
 
     if ($healthOk) {
-        Write-Host "[EMC2] Backend OK (HTTP 200) — FastAPI ready on $ApiUrl" -ForegroundColor Green
+        Write-Host "[EMC2] Backend OK (HTTP 200) - FastAPI ready on $ApiUrl" -ForegroundColor Green
         Write-Step "Ready! Opening $UiUrl"
         if (-not $NoBrowser) { Start-Process $UiUrl }
         while (-not $api.HasExited -or ($vite -and -not $vite.HasExited)) { Start-Sleep -Seconds 1 }
     } else {
-        Write-Host "[EMC2] Backend ERROR — did not respond on :$Port" -ForegroundColor Red
+        Write-Host "[EMC2] Backend ERROR - did not respond on :$Port" -ForegroundColor Red
         if ($lastHealthError) { Write-Host "[EMC2] Last health check error: $lastHealthError" -ForegroundColor Red }
         $errLog = Join-Path $LogDir 'api.err.log'
         $outLog = Join-Path $LogDir 'api.log'
