@@ -28,7 +28,7 @@ function Reset-Emulation {
 $PyCmd = $null
 if (Test-Path $Venpy) {
     Write-Step 'Using venv Python: .\.venv\Scripts\python.exe'
-    $verOut = & $Venpy -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>$null
+    $verOut = & $Venpy -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
     if ($LASTEXITCODE -ne 0 -or $verOut -notmatch '^(\d+)\.(\d+)$' -or ([int]$Matches[1] -lt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -lt 11))) {
         Write-Err '.venv python is missing or not Python 3.11+.'
         Read-Host 'Press Enter to exit'
@@ -77,7 +77,7 @@ if (-not (Test-Path $reqHashFile) -or (Get-Content $reqHashFile -Raw).Trim() -ne
 }
 # Verify key Python deps inside the .venv process.
 Write-Step 'Verifying Python dependencies in .venv ...'
-& $Venpy -c "import yt_dlp; print('yt-dlp ' + yt_dlp.version)"
+& $Venpy -c "import yt_dlp; print('yt-dlp ' + yt_dlp.version.__version__)"
 if ($LASTEXITCODE -ne 0) { Write-Err 'yt-dlp is not importable in .venv'; exit 1 }
 
 # 2. FFmpeg / ffprobe (static full build with libass, loudnorm, silencedetect)
@@ -167,18 +167,47 @@ try {
         $UiUrl = $ApiUrl
     }
 
-    # Wait for /api/health
-    for ($i = 0; $i -lt 40; $i++) {
+    # Wait for backend health (real endpoint: /api/health). API logs are redirected to files.
+    Write-Step "API logs: $LogDir\api.log (stdout/access) | $LogDir\api.err.log (errors)"
+    $healthOk = $false
+    $lastHealthError = $null
+    for ($i = 0; $i -lt 30; $i++) {
         try {
             $health = Invoke-RestMethod -Uri "$ApiUrl/api/health" -TimeoutSec 2
-            if ($health.status -eq 'ok') { break }
-        } catch {}
+            if ($health.status -eq 'ok') { $healthOk = $true; break }
+            $lastHealthError = "unexpected health payload"
+        } catch {
+            $lastHealthError = $_.Exception.Message
+        }
+        if ($api.HasExited) { break }
         Start-Sleep -Milliseconds 500
     }
-    Write-Step "Ready! Opening $UiUrl"
-    if (-not $NoBrowser) { Start-Process $UiUrl }
 
-    while (-not $api.HasExited -or ($vite -and -not $vite.HasExited)) { Start-Sleep -Seconds 1 }
+    if ($healthOk) {
+        Write-Host "[EMC2] Backend OK (HTTP 200) — FastAPI ready on $ApiUrl" -ForegroundColor Green
+        Write-Step "Ready! Opening $UiUrl"
+        if (-not $NoBrowser) { Start-Process $UiUrl }
+        while (-not $api.HasExited -or ($vite -and -not $vite.HasExited)) { Start-Sleep -Seconds 1 }
+    } else {
+        Write-Host "[EMC2] Backend ERROR — did not respond on :$Port" -ForegroundColor Red
+        if ($lastHealthError) { Write-Host "[EMC2] Last health check error: $lastHealthError" -ForegroundColor Red }
+        $errLog = Join-Path $LogDir 'api.err.log'
+        $outLog = Join-Path $LogDir 'api.log'
+        if (Test-Path $errLog) {
+            Write-Host "[EMC2] Last backend error log lines ($errLog):" -ForegroundColor DarkYellow
+            Get-Content $errLog -Tail 20 | ForEach-Object { Write-Host "  $_" }
+        }
+        if (Test-Path $outLog) {
+            Write-Host "[EMC2] Last backend output lines ($outLog):" -ForegroundColor DarkYellow
+            Get-Content $outLog -Tail 20 | ForEach-Object { Write-Host "  $_" }
+        }
+        if ($api -and $api.HasExited) {
+            Write-Host "[EMC2] Backend process exited early (exit code: $($api.ExitCode))." -ForegroundColor Red
+        }
+        Write-Host "[EMC2] Fix the error above, then rerun .\start_emc2.ps1" -ForegroundColor Red
+        Write-Host "[EMC2] Press Enter to stop launched processes and exit." -ForegroundColor DarkYellow
+        Read-Host | Out-Null
+    }
 } finally {
     foreach ($p in @($vite, $api)) {
         if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }

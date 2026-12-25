@@ -105,6 +105,24 @@ export default function App() {
 
   useEffect(() => { loadAll() }, [])
 
+  // Live backend health poll for the status bar (independent of full data refresh).
+  useEffect(() => {
+    let alive = true
+    const pollHealth = async () => {
+      try {
+        const h = await api.get('/api/health')
+        if (!alive) return
+        setHealth(h)
+        setKillSwitch(!!h.kill_switch)
+      } catch {
+        if (alive) setHealth(null)
+      }
+    }
+    pollHealth()
+    const t = setInterval(pollHealth, 15000)
+    return () => { alive = false; clearInterval(t) }
+  }, [])
+
   // Associate every .field <label> with its control for keyboard & screen-reader access.
   useEffect(() => {
     const bind = () => {
