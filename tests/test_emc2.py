@@ -1,0 +1,104 @@
+"""Unit tests for deterministic EMC2 pipeline components."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from backend.intelligence.boundaries import detect_moments, snap_boundaries
+from backend.intelligence.genre import score_genres
+from backend.intelligence.quality import boundary_quality, context_completeness
+from backend.jobs import clip_filename
+from backend.media import ffmpeg_cmds as c
+from backend.media.watermark import hex_to_rgb, watermark_xy
+
+
+def test_filename_contract():
+    name = clip_filename("funny", 72.3, "a1b2c3d4")
+    assert name == "funny(72.3)(a1b2c3d4).mp4"
+
+
+def test_trim_blur_bg_command():
+    cmd = c.trim_render_cmd("ffmpeg", "in.mp4", 3.5, 12.0, "out.mp4",
+                            aspect="9:16", crop_mode="blurred_bg")
+    assert cmd[:6] == ["ffmpeg", "-y", "-ss", "3.500", "-i", "in.mp4"]
+    assert "boxblur=20:2" in cmd[cmd.index("-filter_complex") + 1]
+    assert "-map" in cmd
+    assert "loudnorm=I=-14:TP=-1.5:LRA=11" in cmd
+
+
+def test_watermark_interval_command():
+    cmd = c.trim_render_cmd(
+        "ffmpeg", "in.mp4", 0.0, 10.0, "out.mp4",
+        watermark_rel="watermark.png",
+        watermark_opts={"animation": "fade", "every_sec": 20, "show_sec": 4,
+                        "opacity_pct": 80, "position": "top_right", "margin_px": 54},
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "fade=t=in:st=0:d=0.3:alpha=1" in fc
+    assert "fade=t=out" in fc
+    assert "overlay=x=" in fc
+    assert "-loop" in cmd and "-f" in cmd and "lavfi" in cmd
+
+
+def test_static_watermark_modulo():
+    cmd = c.trim_render_cmd(
+        "ffmpeg", "in.mp4", 0.0, 10.0, "out.mp4",
+        watermark_rel="watermark.png",
+        watermark_opts={"animation": "static", "every_sec": 20, "show_sec": 4,
+                        "colorchannelmixer": True, "position": "top_right"},
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "between(mod(t,20.000),0,4.000)" in fc
+    assert "colorchannelmixer=aa=" in fc
+
+
+def test_slide_and_concat_commands():
+    s = c.slide_segment_cmd("ffmpeg", "slide.png", 2.0, "seg.mp4")
+    assert "-loop" in s and "zoompan" in " ".join(s)
+    k = c.concat_demuxer_cmd("ffmpeg", "list.txt", "out.mp4")
+    assert "-c" in k and "copy" in k
+    f = c.concat_filter_cmd("ffmpeg", ["a.mp4", "b.mp4"], "out.mp4")
+    assert "concat=n=2:v=1:a=1[v][a]" in f[f.index("-filter_complex") + 1]
+
+
+def test_audio_commands():
+    assert "silencedetect=noise=-35dB:d=0.4" in c.silencedetect_cmd("ffmpeg", "a.mp4")
+    assert "print_format=json" in " ".join(c.loudnorm_measure_cmd("ffmpeg", "a.mp4"))
+    apply_cmd = c.loudnorm_apply_cmd("ffmpeg", "a.mp4", "b.mp4", {
+        "input_i": "-20", "input_tp": "-2", "input_lra": "7",
+        "input_thresh": "-30", "target_offset": "0.2",
+    })
+    assert "measured_I=-20" in " ".join(apply_cmd)
+
+
+def test_watermark_positions_and_color():
+    assert hex_to_rgb("#C9A227") == (201, 162, 39)
+    assert watermark_xy(1080, 1920, 200, 60, "top_right", 54) == (826, 54)
+    assert watermark_xy(1920, 1080, 200, 60, "bottom_left", 48) == (48, 972)
+
+
+def test_smart_boundaries_and_moments():
+    words = [
+        {"text": "Hello", "start": 1.0, "end": 1.4},
+        {"text": "there", "start": 1.5, "end": 2.0},
+        {"text": "haha", "start": 2.0, "end": 2.5},
+        {"text": "that", "start": 4.0, "end": 4.4},
+        {"text": "was", "start": 4.4, "end": 4.8},
+        {"text": "funny!", "start": 4.8, "end": 5.4},
+    ]
+    st, en, meta = snap_boundaries(words, 2.2, 5.0, 1.0, 1.0, 2.0, duration=10.0)
+    assert st >= 0 and en <= 10.0 and en > st
+    moments = detect_moments(words, duration=10.0)
+    assert len(moments) >= 1
+    assert moments[0]["end_sec"] > moments[0]["start_sec"]
+
+
+def test_genre_and_quality_scoring():
+    ranked = score_genres("haha that was hilarious lol everyone laughed")
+    assert ranked[0]["genre"] in ("funny", "comedy")
+    assert 0 < ranked[0]["confidence"] <= 98
+    words = [{"text": "Hello", "start": 0.0, "end": 0.5},
+             {"text": "world.", "start": 0.6, "end": 1.1}]
+    bq = boundary_quality(words, 0.0, 1.1)
+    cq = context_completeness(words, 0.0, 1.1)
+    assert 0 <= bq["score"] <= 100 and 0 <= cq["score"] <= 100

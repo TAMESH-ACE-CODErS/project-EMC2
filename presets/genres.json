@@ -1,0 +1,26 @@
+{
+  "genres": [
+    "funny", "horror", "scary", "whimsical", "educational", "motivational",
+    "emotional", "interesting", "dramatic", "informative", "gaming",
+    "podcast", "reaction", "storytelling", "music", "devotion", "comedy"
+  ],
+  "lexicon": {
+    "funny": ["haha", "lol", "funny", "laugh", "joke", "hilarious", "comedy", "cringe", "oops", "silly", "😂", "lmao"],
+    "comedy": ["sketch", "comedy", "satire", "parody", "standup", "pun", "joke", "laugh"],
+    "horror": ["ghost", "haunted", "demonic", "terror", "demon", "curse", "creepy", "dark", "nightmare", "possessed"],
+    "scary": ["scared", "scream", "jump scare", "terrifying", "frightened", "afraid", "horrifying", "blood"],
+    "whimsical": ["magical", "fantasy", "wonder", "dream", "fairy", "whimsy", "enchanting", "playful"],
+    "educational": ["learn", "explain", "how to", "tutorial", "lesson", "because", "principle", "science", "step by step"],
+    "motivational": ["believe", "never give up", "grind", "success", "achieve", "goal", "inspire", "push harder", "discipline"],
+    "emotional": ["love", "miss", "cry", "tears", "heart", "sorry", "goodbye", "family", "sorry", "hug"],
+    "interesting": ["wait", "actually", "surprising", "fact", "why", "turns out", "unexpected", "amazing"],
+    "dramatic": ["no!", "stop", "betray", "shock", "reveal", "finally", "everything changed", "dramatic"],
+    "informative": ["news", "report", "update", "according to", "data", "study", "today", "announced"],
+    "gaming": ["game", "level", "boss", "gg", "loot", "play", "steam", "xbox", "playstation", "speedrun"],
+    "podcast": ["episode", "guest", "host", "welcome back", "podcast", "interview", "talk show"],
+    "reaction": ["react", "watch this", "oh my god", "no way", "bro", "what the", "wait what"],
+    "storytelling": ["once upon", "story", "happened", "then", "later", "he said", "she said", "chapter"],
+    "music": ["song", "music", "sing", "album", "beat", "guitar", "chorus", "melody", "concert"],
+    "devotion": ["pray", "faith", "blessing", "worship", "god", "amen", "scripture", "devotional"]
+  }
+}
