@@ -63,50 +63,81 @@ def detect_moments(
     target_duration: float = 30.0,
     max_candidates: int = 12,
     duration: float | None = None,
+    min_duration: float = 20.0,
+    max_duration: float = 60.0,
 ) -> list[dict[str, Any]]:
-    """Group transcript into pause-delimited candidate moments with an energy cue score."""
+    """Build non-overlapping candidate windows across a long transcript.
+
+    For long videos this guarantees multiple candidates instead of collapsing
+    into one giant window.
+    """
     words = sorted(words, key=lambda w: float(w.get("start", 0)))
-    if not words:
+    if not words and not duration:
         return []
-    groups: list[list[dict]] = []
-    current: list[dict] = [words[0]]
-    for prev, w in zip(words, words[1:]):
-        gap = float(w["start"]) - float(prev["end"])
-        if gap >= 0.65 or len(current) >= 55 or float(w["start"]) - float(current[0]["start"]) > target_duration * 1.4:
-            groups.append(current)
-            current = [w]
-        else:
-            current.append(w)
-    groups.append(current)
 
-    # Merge very short fragments into their neighbour so short punchlines are kept.
-    merged: list[list[dict]] = []
-    for grp in groups:
-        if (merged and (float(grp[-1]["end"]) - float(grp[0]["start"]) < 3.0
-                        or float(grp[0]["start"]) - float(merged[-1][-1]["end"]) < 1.0)
-                and (float(grp[-1]["end"]) - float(merged[-1][0]["start"])) <= target_duration * 1.4):
-            merged[-1].extend(grp)
-        else:
-            merged.append(list(grp))
-    groups = merged
+    max_candidates = max(1, min(int(max_candidates), 20))
+    target_duration = max(5.0, float(target_duration or 30.0))
+    min_duration = max(5.0, float(min_duration or 20.0))
+    max_duration = max(min_duration, float(max_duration or 60.0))
+    window = min(max(target_duration, min_duration), max_duration)
 
-    candidates = []
-    for grp in groups:
-        st, en = float(grp[0]["start"]), float(grp[-1]["end"])
-        length = en - st
-        if length < 1.5:
+    source_end = float(duration) if duration else float(words[-1].get("end", 0))
+    source_start = float(words[0].get("start", 0)) if words else 0.0
+    if source_end <= source_start + 1.0:
+        return []
+
+    candidates: list[dict[str, Any]] = []
+    cursor = max(0.0, source_start)
+    # Build sequential non-overlapping windows.
+    while cursor < source_end - 1.0 and len(candidates) < max_candidates:
+        raw_start = cursor
+        raw_end = min(source_end, raw_start + window)
+        # If the tail is too short, extend the last window (without overlap) when possible.
+        remaining = source_end - raw_end
+        if 0 < remaining < min_duration and candidates:
+            # let previous window end naturally; stop to avoid a tiny orphan tail
+            break
+        st, en, _ = snap_boundaries(words, raw_start, raw_end, 0.6, 0.8, 2.0, duration)
+        st = max(cursor, st)
+        en = min(source_end, en)
+        if en <= st + 1.5:
+            st, en = raw_start, raw_end
+        if en - st > max_duration:
+            en = st + max_duration
+        if en - st < min_duration and (source_end - st) >= min_duration:
+            en = min(source_end, st + min_duration)
+        if en <= st + 1.5:
+            cursor = raw_end
             continue
+
+        grp = [w for w in words if float(w.get("end", 0)) >= st and float(w.get("start", 0)) <= en]
         text = " ".join(str(w.get("text", "")).strip() for w in grp).strip()
         hits = len(HIGH_ENERGY.findall(text))
-        density = len(grp) / max(1.0, length)
+        density = (len(grp) / max(1.0, en - st)) if grp else 0.0
         exclaim = text.count("!") + text.count("?")
         cue = min(100.0, 35.0 + hits * 8.0 + exclaim * 6.0 + density * 18.0)
-        st, en, _ = snap_boundaries(words, st, en, 1.2, 1.8, 2.0, duration)
-        if en - st > target_duration * 1.5:
-            en = st + target_duration * 1.25
         candidates.append({
-            "start_sec": round(st, 3), "end_sec": round(en, 3),
-            "text": text[:1000], "cue_score": round(cue, 1),
+            "start_sec": round(max(0.0, st), 3),
+            "end_sec": round(min(source_end, en), 3),
+            "text": text[:1000],
+            "cue_score": round(cue, 1),
         })
+        cursor = en  # non-overlapping
+
+    # If no words but we have duration, emit plain time windows.
+    if not candidates and duration:
+        cursor = 0.0
+        while cursor < source_end - 1.0 and len(candidates) < max_candidates:
+            en = min(source_end, cursor + window)
+            if en - cursor < 1.5:
+                break
+            candidates.append({
+                "start_sec": round(cursor, 3),
+                "end_sec": round(en, 3),
+                "text": "",
+                "cue_score": 35.0,
+            })
+            cursor = en
+
     candidates.sort(key=lambda c: c["cue_score"], reverse=True)
     return candidates[:max_candidates]

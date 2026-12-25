@@ -70,7 +70,9 @@ class CandidatesRequest(BaseModel):
     source_id: int
     project_id: int
     target_duration_sec: float = 30.0
-    max_candidates: int = 12
+    min_duration_sec: float = 20.0
+    max_duration_sec: float = 60.0
+    max_candidates: int = 8
 
 
 class ClipUpdate(BaseModel):

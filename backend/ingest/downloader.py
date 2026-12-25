@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from ..config import TMP_WORK, ffmpeg_bin
 from ..db import get_conn, now_iso
@@ -35,6 +35,48 @@ class IngestError(Exception):
         self.status_code = status_code
 
 
+_YT_KEEP_PARAMS = {"v", "t", "start", "list", "index"}
+
+
+def normalize_media_url(url: str) -> str:
+    """Normalize common YouTube share URLs to a canonical watch URL.
+
+    Leaves non-YouTube URLs unchanged. Drops tracking params like `si`.
+    """
+    clean = (url or "").strip()
+    try:
+        parsed = urlparse(clean)
+    except ValueError:
+        return clean
+    host = (parsed.hostname or "").lower()
+    if host not in {"youtu.be", "www.youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+        return clean
+
+    qs = parse_qs(parsed.query, keep_blank_values=False)
+    keep = {k: v[-1] for k, v in qs.items() if k in _YT_KEEP_PARAMS and v}
+
+    video_id = ""
+    path = parsed.path or ""
+    if host in {"youtu.be", "www.youtu.be"}:
+        video_id = path.lstrip("/").split("/")[0]
+    elif path == "/watch":
+        video_id = (qs.get("v") or [""])[-1]
+    elif path.startswith("/shorts/") or path.startswith("/live/") or path.startswith("/embed/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) >= 2:
+            video_id = parts[1]
+
+    if not video_id:
+        # Unknown YouTube shape: keep URL but strip tracking noise.
+        if keep != {k: v[-1] for k, v in qs.items() if v}:
+            return urlunparse(parsed._replace(query=urlencode(keep)))
+        return clean
+
+    keep["v"] = video_id
+    query = urlencode({k: keep[k] for k in ("v", "list", "index", "t", "start") if k in keep})
+    return urlunparse(("https", "www.youtube.com", "/watch", "", query, ""))
+
+
 def validate_url(url: str) -> str:
     clean = (url or "").strip()
     if not clean:
@@ -55,11 +97,41 @@ def validate_url(url: str) -> str:
     return clean
 
 
-def _clean_exc_text(exc: Exception, limit: int = 400) -> str:
-    text = _ANSI_RE.sub("", str(exc)).strip()
+def _clean_exc_text(exc: Exception | str, limit: int = 800) -> str:
+    raw = exc if isinstance(exc, str) else str(exc)
+    text = _ANSI_RE.sub("", raw).strip()
     text = re.sub(r"^ERROR:\s*", "", text)
     text = re.sub(r"\s+", " ", text)
     return text[:limit]
+
+
+class _YdlLogCollector:
+    """Collect yt-dlp messages so failures can surface the real cause."""
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def _add(self, msg: str) -> None:
+        clean = _ANSI_RE.sub("", str(msg)).strip()
+        if clean:
+            self.messages.append(clean[-500:])
+            if len(self.messages) > 30:
+                self.messages = self.messages[-30:]
+
+    def debug(self, msg: str) -> None:
+        # yt-dlp sends verbose/debug here; keep only useful lines.
+        low = msg.lower()
+        if any(k in low for k in ("error", "warning", "unable", "failed", "extractor", "youtube", "ffmpeg", "node")):
+            self._add(msg)
+
+    def warning(self, msg: str) -> None:
+        self._add(f"WARNING: {msg}")
+
+    def error(self, msg: str) -> None:
+        self._add(f"ERROR: {msg}")
+
+    def text(self) -> str:
+        return " | ".join(self.messages)[-1200:]
 
 
 def _is_ffmpeg_merge_error(exc: Exception) -> bool:
@@ -182,7 +254,7 @@ def register_local_file(project_id: int, file_path: str | Path, original_name: s
 def download_url(project_id: int, url: str, cookies_from_browser: str | None = None) -> dict:
     import yt_dlp
 
-    clean_url = validate_url(url)
+    clean_url = normalize_media_url(validate_url(url))
     browser = (cookies_from_browser or os.getenv("EMC2_COOKIES_FROM_BROWSER", "") or "").strip().lower() or None
     if browser and browser not in ALLOWED_COOKIE_BROWSERS:
         raise IngestError(
@@ -192,24 +264,34 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
 
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     ffmpeg_location = _resolve_ffmpeg_location()
+    ydl_log = _YdlLogCollector()
     opts = {
         "outtmpl": str(DOWNLOAD_DIR / "%(id)s.%(ext)s"),
-        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
+        # Fast, clip-friendly format: prefer <=1080p mp4 + m4a, then fall back.
+        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
         "merge_output_format": "mp4",
         "noplaylist": True,
         "quiet": True,
         "no_warnings": False,
         "download_archive": str(ARCHIVE_FILE),
         "overwrites": False,
-        "socket_timeout": 20,
-        "retries": 2,
+        "socket_timeout": 30,
+        "retries": 5,
+        "fragment_retries": 5,
+        "extractor_retries": 3,
+        "file_access_retries": 2,
         "noupdate": True,
+        "logger": ydl_log,
     }
     if ffmpeg_location:
         # yt-dlp post-processors (FFmpegMergerPP) need the explicit binary path,
         # otherwise they look for ffmpeg on PATH and fail on machines where the
         # bundled FFmpeg build is only installed under tools/ffmpeg.
         opts["ffmpeg_location"] = ffmpeg_location
+    node_exe = shutil.which("node")
+    if node_exe:
+        # Node runtime helps YouTube JS challenge / signature extraction (yt-dlp EJS).
+        opts["js_runtimes"] = {"node": {"path": node_exe}}
     if browser:
         opts["cookiesfrombrowser"] = (browser,)
 
@@ -217,7 +299,14 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         with yt_dlp.YoutubeDL(ex_opts) as ydl:
             info = ydl.extract_info(clean_url, download=True)
             if info is None:
-                raise IngestError("download_failed", "yt-dlp could not extract this URL.")
+                tail = ydl_log.text()
+                detail = f"yt-dlp could not extract media info for {clean_url}."
+                if tail:
+                    detail += f" yt-dlp: {tail}"
+                else:
+                    detail += " No exception was raised; extractor returned no data."
+                log.error("[EMC2 INGEST] %s", detail)
+                raise IngestError("download_failed", detail)
             if info.get("_type") == "playlist":
                 entries = [e for e in info.get("entries", []) if e]
                 if not entries:
@@ -237,6 +326,8 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
     except IngestError:
         raise
     except Exception as exc:
+        log.error("[EMC2 INGEST] yt-dlp extract failed for %s (node=%s ffmpeg=%s)",
+                  clean_url, node_exe or "missing", ffmpeg_location or "missing", exc_info=True)
         if _is_ffmpeg_merge_error(exc):
             # Graceful fallback: retry without any merge-required format so a
             # pre-merged single-file stream can still be used when ffmpeg is absent.
@@ -246,12 +337,13 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
             )
             fallback_opts = {k: v for k, v in opts.items()
                               if k not in ("merge_output_format", "ffmpeg_location")}
-            fallback_opts["format"] = "best[ext=mp4][height<=1080]/best[height<=1080]/best"
+            fallback_opts["format"] = "b[height<=1080][ext=mp4]/best[height<=1080]/best"
             try:
                 info, filepath = _extract_with(fallback_opts)
             except IngestError:
                 raise
             except Exception as exc2:
+                log.error("[EMC2 INGEST] yt-dlp fallback failed for %s", clean_url, exc_info=True)
                 raise classify_ingest_exception(exc2) from exc2
         else:
             raise classify_ingest_exception(exc) from exc

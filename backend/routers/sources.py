@@ -44,6 +44,7 @@ def add_url(project_id: int = Form(...), url: str = Form(...),
         log.warning(
             "[%s] [EMC2 INGEST REJECTED] code=%s status=%s project_id=%s url=%r reason=%s",
             ts, err.code, err.status_code, project_id, (url or "")[:200], err.message,
+            exc_info=True,
         )
         return JSONResponse(
             status_code=err.status_code,

@@ -206,7 +206,11 @@ def detect_candidates(req: CandidatesRequest) -> dict:
     transcript = transcribe_source(req.source_id)
     words = transcript["words"]
     duration = src["duration_sec"] or probe_source(req.source_id)["duration_sec"]
-    moments = detect_moments(words, req.target_duration_sec, req.max_candidates, duration)
+    moments = detect_moments(
+        words, req.target_duration_sec, req.max_candidates, duration,
+        min_duration=getattr(req, "min_duration_sec", 20.0),
+        max_duration=getattr(req, "max_duration_sec", 60.0),
+    )
 
     allowed = json.loads(proj["allowed_genres_json"] or "[]")
     min_conf = float(proj["min_confidence_pct"] or 0.0)

@@ -7,7 +7,7 @@ from pathlib import Path
 from backend.intelligence.boundaries import detect_moments, snap_boundaries
 from backend.intelligence.genre import score_genres
 from backend.intelligence.quality import boundary_quality, context_completeness
-from backend.ingest.downloader import classify_ytdlp_error
+from backend.ingest.downloader import classify_ytdlp_error, normalize_media_url
 from backend.jobs import clip_filename
 from backend.media import ffmpeg_cmds as c
 from backend.media.watermark import hex_to_rgb, watermark_xy
@@ -116,3 +116,31 @@ def test_genre_and_quality_scoring():
     bq = boundary_quality(words, 0.0, 1.1)
     cq = context_completeness(words, 0.0, 1.1)
     assert 0 <= bq["score"] <= 100 and 0 <= cq["score"] <= 100
+
+
+def test_normalize_youtube_share_url():
+    url = "https://youtu.be/53hNjHwu_yQ?si=Fn1JlwCXqlekFt5P"
+    assert normalize_media_url(url) == "https://www.youtube.com/watch?v=53hNjHwu_yQ"
+
+
+def test_normalize_youtube_shorts_url():
+    url = "https://www.youtube.com/shorts/abc123XYZ?feature=share"
+    assert normalize_media_url(url) == "https://www.youtube.com/watch?v=abc123XYZ"
+
+
+def test_detect_moments_multi_window_long_video():
+    # 5 minutes of transcript with sentence boundaries every ~10s.
+    words = []
+    t = 0.0
+    for i in range(60):
+        words.append({"text": f"sentence{i}", "start": t, "end": t + 4.5})
+        words.append({"text": "end.", "start": t + 4.6, "end": t + 4.9})
+        t += 5.0
+    moments = detect_moments(words, target_duration=30.0, max_candidates=8, duration=300.0,
+                             min_duration=20.0, max_duration=60.0)
+    assert len(moments) >= 3
+    # non-overlapping
+    ordered = sorted(moments, key=lambda m: m["start_sec"])
+    for a, b in zip(ordered, ordered[1:]):
+        assert a["end_sec"] <= b["start_sec"] + 0.01
+        assert 20.0 <= (a["end_sec"] - a["start_sec"]) <= 61.0
