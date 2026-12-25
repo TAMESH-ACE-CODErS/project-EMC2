@@ -7,6 +7,7 @@ from pathlib import Path
 from backend.intelligence.boundaries import detect_moments, snap_boundaries
 from backend.intelligence.genre import score_genres
 from backend.intelligence.quality import boundary_quality, context_completeness
+from backend.ingest.downloader import classify_ytdlp_error
 from backend.jobs import clip_filename
 from backend.media import ffmpeg_cmds as c
 from backend.media.watermark import hex_to_rgb, watermark_xy
@@ -15,6 +16,19 @@ from backend.media.watermark import hex_to_rgb, watermark_xy
 def test_filename_contract():
     name = clip_filename("funny", 72.3, "a1b2c3d4")
     assert name == "funny(72.3)(a1b2c3d4).mp4"
+
+
+def test_classify_ffmpeg_merge_error():
+    err = classify_ytdlp_error(RuntimeError(
+        "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. "
+        "Aborting due to --abort-on-error"))
+    assert err.code == "ffmpeg_missing"
+    assert "ffmpeg" in err.message.lower()
+
+
+def test_classify_ffmpeg_not_found_error():
+    err = classify_ytdlp_error(RuntimeError("ffmpeg not found: no ffmpeg executable"))
+    assert err.code == "ffmpeg_missing"
 
 
 def test_trim_blur_bg_command():

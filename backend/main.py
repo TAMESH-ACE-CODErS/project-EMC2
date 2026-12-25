@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .analytics.workbook import create_template, sync_workbook
-from .config import FRONTEND, HOST, PORT, TMP_WORK, ensure_dirs
+from .config import FRONTEND, HOST, PORT, TMP_WORK, ensure_dirs, ffmpeg_bin, ffprobe_bin
 from .db import get_conn, init_db, now_iso
 from .routers import (
     analytics, clips, compilations, projects, publishing, research, sources,
@@ -61,6 +61,10 @@ async def _safe_request_body(request: Request, limit: int = 2000) -> str:
 async def lifespan(app: FastAPI):
     ensure_dirs()
     init_db()
+    log.info(
+        "FFmpeg resolved: %s | ffprobe resolved: %s",
+        ffmpeg_bin() or "NOT FOUND", ffprobe_bin() or "NOT FOUND",
+    )
     with get_conn() as conn:
         if conn.execute("SELECT COUNT(*) n FROM projects").fetchone()["n"] == 0:
             conn.execute("""

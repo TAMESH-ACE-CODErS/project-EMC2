@@ -24,33 +24,47 @@ function Reset-Emulation {
     } catch { }
 }
 
-# 1. Python 3.11+
+# 1. Python 3.11+ (prefer the project .venv)
 $PyCmd = $null
-foreach ($candidate in @('py -3.11', 'py -3', 'python')) {
-    $parts = $candidate.Split(' ')
-    $exe = $parts[0]
-    $args = if ($parts.Length -gt 1) { @($parts[1], '-c', 'import sys; print(sys.version_info[:2])') } else { @('-c', 'import sys; print(sys.version_info[:2])') }
-    try {
-        $out = & $exe @args 2>$null
-        if ($LASTEXITCODE -eq 0 -and $out -match '\((\d+),\s*(\d+)\)') {
-            if ([int]$Matches[1] -ge 3 -and [int]$Matches[2] -ge 11) {
-                $PyCmd = $candidate
-                break
+if (Test-Path $Venpy) {
+    Write-Step 'Using venv Python: .\.venv\Scripts\python.exe'
+    $verOut = & $Venpy -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>$null
+    if ($LASTEXITCODE -ne 0 -or $verOut -notmatch '^(\d+)\.(\d+)$' -or ([int]$Matches[1] -lt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -lt 11))) {
+        Write-Err '.venv python is missing or not Python 3.11+.'
+        Read-Host 'Press Enter to exit'
+        exit 1
+    }
+} else {
+    foreach ($candidate in @('py -3.11', 'py -3', 'python')) {
+        $parts = $candidate.Split(' ')
+        $exe = $parts[0]
+        $args = if ($parts.Length -gt 1) { @($parts[1], '-c', 'import sys; print(sys.version_info[:2])') } else { @('-c', 'import sys; print(sys.version_info[:2])') }
+        try {
+            $out = & $exe @args 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out -match '\((\d+),\s*(\d+)\)') {
+                if ([int]$Matches[1] -ge 3 -and [int]$Matches[2] -ge 11) {
+                    $PyCmd = $candidate
+                    break
+                }
             }
-        }
-    } catch {}
+        } catch {}
+    }
+    if (-not $PyCmd) {
+        Write-Err 'Python 3.11+ is required (yt-dlp 2026.12 needs it). Install from https://www.python.org/downloads/ and re-run.'
+        Read-Host 'Press Enter to exit'
+        exit 1
+    }
+    Write-Step "Using Python via: $PyCmd"
 }
-if (-not $PyCmd) {
-    Write-Err 'Python 3.11+ is required (yt-dlp 2026.12 needs it). Install from https://www.python.org/downloads/ and re-run.'
-    Read-Host 'Press Enter to exit'
-    exit 1
-}
-Write-Step "Using Python via: $PyCmd"
 
 if (-not (Test-Path $Venpy)) {
     Write-Step 'Creating .venv ...'
     $parts = $PyCmd.Split(' ')
     if ($parts.Length -gt 1) { & $parts[0] $parts[1] -m venv .venv } else { & $parts[0] -m venv .venv }
+}
+if (-not (Test-Path $Venpy)) {
+    Write-Err '.venv could not be created. Auto-setup with: py -3.11 -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements.txt'
+    exit 1
 }
 
 $reqHashFile = Join-Path $Root '.venv\requirements.sha256'
@@ -61,22 +75,44 @@ if (-not (Test-Path $reqHashFile) -or (Get-Content $reqHashFile -Raw).Trim() -ne
     if ($LASTEXITCODE -ne 0) { Write-Err 'pip install failed'; exit 1 }
     $currentHash | Set-Content $reqHashFile
 }
+# Verify key Python deps inside the .venv process.
+Write-Step 'Verifying Python dependencies in .venv ...'
+& $Venpy -c "import yt_dlp; print('yt-dlp ' + yt_dlp.version)"
+if ($LASTEXITCODE -ne 0) { Write-Err 'yt-dlp is not importable in .venv'; exit 1 }
 
 # 2. FFmpeg / ffprobe (static full build with libass, loudnorm, silencedetect)
+$ffmpegExe = $null
 $ffmpegLocal = Get-ChildItem (Join-Path $Root 'tools\ffmpeg') -Recurse -Filter 'ffmpeg.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $ffmpegLocal -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+if ($ffmpegLocal) { $ffmpegExe = $ffmpegLocal.FullName }
+elseif (Get-Command ffmpeg -ErrorAction SilentlyContinue) { $ffmpegExe = (Get-Command ffmpeg).Source }
+if (-not $ffmpegExe) {
     Write-Step 'Bootstrapping FFmpeg static build (first run only, ~208 MB) ...'
     $zip = Join-Path $env:TEMP 'emc2_ffmpeg.zip'
     Invoke-WebRequest -Uri 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $zip -UseBasicParsing
     Expand-Archive -Path $zip -DestinationPath (Join-Path $Root 'tools\ffmpeg') -Force
     Remove-Item $zip -Force
     $ffmpegLocal = Get-ChildItem (Join-Path $Root 'tools\ffmpeg') -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+    if ($ffmpegLocal) { $ffmpegExe = $ffmpegLocal.FullName }
 }
-if (-not $ffmpegLocal -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+if (-not $ffmpegExe) {
     Write-Err 'FFmpeg could not be bootstrapped. Add ffmpeg.exe to PATH or download yt-dlp/FFmpeg-Builds.'
     exit 1
 }
-Write-Step 'FFmpeg + ffprobe verified.'
+$ffmpegDir = Split-Path $ffmpegExe -Parent
+$ffprobeExe = $null
+$ffprobeLocal = Get-ChildItem $ffmpegDir -Filter 'ffprobe.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($ffprobeLocal) { $ffprobeExe = $ffprobeLocal.FullName }
+elseif (Get-Command ffprobe -ErrorAction SilentlyContinue) { $ffprobeExe = (Get-Command ffprobe).Source }
+if (-not $ffprobeExe) {
+    Write-Err "ffprobe not found next to $ffmpegExe."
+    exit 1
+}
+Write-Step "FFmpeg: $ffmpegExe"
+Write-Step "ffprobe: $ffprobeExe"
+# Propagate the resolved binaries to child processes (uvicorn, yt-dlp).
+$env:PATH = "$ffmpegDir;$env:PATH"
+$env:EMC2_FFMPEG = $ffmpegExe
+$env:EMC2_FFPROBE = $ffprobeExe
 
 # 3. .env + kill switch
 $EnvFile = Join-Path $Root '.env'

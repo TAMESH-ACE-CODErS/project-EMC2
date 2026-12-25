@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ..config import TMP_WORK
+from ..config import TMP_WORK, ffmpeg_bin
 from ..db import get_conn, now_iso
 from ..media.render import probe
+
+log = logging.getLogger("emc2.ingest")
 
 DOWNLOAD_DIR = TMP_WORK / "downloads"
 ARCHIVE_FILE = TMP_WORK / "ytdlp_archive.txt"
@@ -59,10 +62,38 @@ def _clean_exc_text(exc: Exception, limit: int = 400) -> str:
     return text[:limit]
 
 
+def _is_ffmpeg_merge_error(exc: Exception) -> bool:
+    """True when the exception text says merging was requested but ffmpeg is missing."""
+    text = _clean_exc_text(exc).lower()
+    return any(k in text for k in (
+        "merging of multiple formats but ffmpeg is not installed",
+        "ffmpeg is not installed",
+        "ffmpeg not found",
+    ))
+
+
+def _resolve_ffmpeg_location() -> str | None:
+    """Resolve the ffmpeg binary path for yt-dlp post-processing.
+
+    yt-dlp accepts the path to the binary or to its containing directory.
+    Returns None when ffmpeg cannot be found.
+    """
+    exe = ffmpeg_bin()
+    if not exe or not Path(exe).is_file():
+        return None
+    return str(exe)
+
+
 def classify_ytdlp_error(exc: Exception) -> IngestError:
     """Map yt-dlp exceptions to a clear, user-facing reason code."""
     raw = _clean_exc_text(exc)
     low = raw.lower()
+    if _is_ffmpeg_merge_error(exc):
+        return IngestError(
+            "ffmpeg_missing",
+            f"FFmpeg is required to merge this video. Install FFmpeg "
+            f"(start_emc2.ps1 bootstraps it into tools/ffmpeg) or use a single-file URL. ({raw})",
+        )
     if any(k in low for k in (
         "unsupported url", "no suitable extractor", "is not a valid url",
         "no extractor", "unable to extract", "unsupported site",
@@ -160,6 +191,7 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         )
 
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    ffmpeg_location = _resolve_ffmpeg_location()
     opts = {
         "outtmpl": str(DOWNLOAD_DIR / "%(id)s.%(ext)s"),
         "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
@@ -173,11 +205,16 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         "retries": 2,
         "noupdate": True,
     }
+    if ffmpeg_location:
+        # yt-dlp post-processors (FFmpegMergerPP) need the explicit binary path,
+        # otherwise they look for ffmpeg on PATH and fail on machines where the
+        # bundled FFmpeg build is only installed under tools/ffmpeg.
+        opts["ffmpeg_location"] = ffmpeg_location
     if browser:
         opts["cookiesfrombrowser"] = (browser,)
 
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+    def _extract_with(ex_opts: dict) -> tuple[dict, str]:
+        with yt_dlp.YoutubeDL(ex_opts) as ydl:
             info = ydl.extract_info(clean_url, download=True)
             if info is None:
                 raise IngestError("download_failed", "yt-dlp could not extract this URL.")
@@ -193,10 +230,31 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
                 if not candidates:
                     raise IngestError("download_failed", "Download finished but the media file was not found.")
                 filepath = str(candidates[0])
+            return info, str(filepath)
+
+    try:
+        info, filepath = _extract_with(opts)
     except IngestError:
         raise
     except Exception as exc:
-        raise classify_ingest_exception(exc) from exc
+        if _is_ffmpeg_merge_error(exc):
+            # Graceful fallback: retry without any merge-required format so a
+            # pre-merged single-file stream can still be used when ffmpeg is absent.
+            log.warning(
+                "[EMC2 INGEST] ffmpeg merge unavailable (%s); retrying with no-merge format",
+                _clean_exc_text(exc),
+            )
+            fallback_opts = {k: v for k, v in opts.items()
+                              if k not in ("merge_output_format", "ffmpeg_location")}
+            fallback_opts["format"] = "best[ext=mp4][height<=1080]/best[height<=1080]/best"
+            try:
+                info, filepath = _extract_with(fallback_opts)
+            except IngestError:
+                raise
+            except Exception as exc2:
+                raise classify_ingest_exception(exc2) from exc2
+        else:
+            raise classify_ingest_exception(exc) from exc
 
     try:
         with get_conn() as conn:

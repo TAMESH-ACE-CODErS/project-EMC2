@@ -22,7 +22,11 @@ export default function Sidebar({
       {mobileOpen && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={onCloseMobile} />}
       <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'open' : ''}`} aria-label="Primary navigation">
         <div className="sidebar-brand">
-          <div className="brand-mark">EMC<sup>2</sup></div>
+          {collapsed ? (
+            <div className="brand-mark brand-mark-compact" aria-label="EMC2">E<sup>2</sup></div>
+          ) : (
+            <div className="brand-mark">EMC<sup>2</sup></div>
+          )}
           {!collapsed && <div className="brand-sub">Erster Mond<br />Clipping Console</div>}
           <button
             className="btn btn-sm btn-ghost sidebar-collapse desktop-only"
@@ -60,7 +64,17 @@ export default function Sidebar({
               <span className="tiny muted mono">127.0.0.1 · no cloud video AI</span>
             </>
           ) : (
-            <span className="tiny muted mono" title="Local only">L</span>
+            <>
+              <span className="tiny muted mono" title="Local only">L</span>
+              <button
+                className="btn btn-sm btn-ghost"
+                onClick={onToggleCollapsed}
+                aria-label="Expand sidebar"
+                title="Expand sidebar"
+              >
+                <ChevronsRight size={14} />
+              </button>
+            </>
           )}
         </div>
       </aside>
