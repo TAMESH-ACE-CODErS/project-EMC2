@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
+from urllib.parse import urlparse
 
 from ..config import TMP_WORK
 from ..db import get_conn, now_iso
@@ -13,6 +15,87 @@ from ..media.render import probe
 
 DOWNLOAD_DIR = TMP_WORK / "downloads"
 ARCHIVE_FILE = TMP_WORK / "ytdlp_archive.txt"
+
+ALLOWED_COOKIE_BROWSERS = {
+    "chrome", "firefox", "edge", "brave", "chromium", "opera", "vivaldi", "safari",
+}
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class IngestError(Exception):
+    """Structured ingest rejection: a stable code, human reason, and HTTP status."""
+
+    def __init__(self, code: str, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+def validate_url(url: str) -> str:
+    clean = (url or "").strip()
+    if not clean:
+        raise IngestError("invalid_url", "URL is empty — paste a full https:// link.")
+    if len(clean) > 4096:
+        raise IngestError("invalid_url", "URL is too long (max 4096 characters).")
+    if any(ch.isspace() for ch in clean):
+        raise IngestError("invalid_url", "URL contains whitespace — remove spaces and try again.")
+    try:
+        parsed = urlparse(clean)
+    except ValueError as exc:
+        raise IngestError("invalid_url", f"URL could not be parsed: {exc}") from exc
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise IngestError("invalid_url", "URL must start with http:// or https://.")
+    host = (parsed.hostname or "").lower()
+    if not host or ("." not in host and host != "localhost"):
+        raise IngestError("invalid_url", "URL is missing a valid host name (example: https://youtube.com/watch?v=...).")
+    return clean
+
+
+def _clean_exc_text(exc: Exception, limit: int = 400) -> str:
+    text = _ANSI_RE.sub("", str(exc)).strip()
+    text = re.sub(r"^ERROR:\s*", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return text[:limit]
+
+
+def classify_ytdlp_error(exc: Exception) -> IngestError:
+    """Map yt-dlp exceptions to a clear, user-facing reason code."""
+    raw = _clean_exc_text(exc)
+    low = raw.lower()
+    if any(k in low for k in (
+        "unsupported url", "no suitable extractor", "is not a valid url",
+        "no extractor", "unable to extract", "unsupported site",
+    )):
+        return IngestError(
+            "missing_extractor",
+            f"No yt-dlp extractor supports this URL. Check the link or paste a direct video/stream URL. ({raw})",
+        )
+    if any(k in low for k in (
+        "requested format is not available", "no video formats found", "no formats found",
+        "unsupported format", "format is not available", "no downloadable",
+    )):
+        return IngestError(
+            "unsupported_stream",
+            f"Unsupported stream — yt-dlp found no downloadable video/audio format for this URL. ({raw})",
+        )
+    if any(k in low for k in (
+        "sign in to confirm", "login required", "private video", "members-only", "members only",
+        "cookies", "age-restricted", "age restricted", "confirm you're not a bot", "confirm you’re not a bot",
+    )):
+        return IngestError(
+            "auth_required",
+            f"Source requires sign-in or cookies. Set EMC2_COOKIES_FROM_BROWSER or use a public URL. ({raw})",
+        )
+    if isinstance(exc, ValueError):
+        return IngestError("bad_payload", f"Invalid ingest payload: {raw}")
+    return IngestError("download_failed", f"yt-dlp download failed: {raw}")
+
+
+def classify_ingest_exception(exc: Exception) -> IngestError:
+    if isinstance(exc, IngestError):
+        return exc
+    return classify_ytdlp_error(exc)
 
 
 def probe_source(source_id: int) -> dict:
@@ -68,6 +151,14 @@ def register_local_file(project_id: int, file_path: str | Path, original_name: s
 def download_url(project_id: int, url: str, cookies_from_browser: str | None = None) -> dict:
     import yt_dlp
 
+    clean_url = validate_url(url)
+    browser = (cookies_from_browser or os.getenv("EMC2_COOKIES_FROM_BROWSER", "") or "").strip().lower() or None
+    if browser and browser not in ALLOWED_COOKIE_BROWSERS:
+        raise IngestError(
+            "bad_payload",
+            f"Unsupported cookies_from_browser '{browser}'. Use one of: {', '.join(sorted(ALLOWED_COOKIE_BROWSERS))}.",
+        )
+
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     opts = {
         "outtmpl": str(DOWNLOAD_DIR / "%(id)s.%(ext)s"),
@@ -82,34 +173,46 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         "retries": 2,
         "noupdate": True,
     }
-    browser = cookies_from_browser or os.getenv("EMC2_COOKIES_FROM_BROWSER", "").strip()
     if browser:
         opts["cookiesfrombrowser"] = (browser,)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        if info is None:
-            raise RuntimeError("yt-dlp could not extract this URL")
-        if info.get("_type") == "playlist":
-            entries = [e for e in info.get("entries", []) if e]
-            if not entries:
-                raise RuntimeError("Playlist had no entries")
-            info = entries[0]
-        filepath = ydl.prepare_filename(info)
-        if not Path(filepath).is_file():
-            candidates = sorted(DOWNLOAD_DIR.glob(f"{info.get('id','*')}.*"),
-                                key=lambda p: p.stat().st_mtime, reverse=True)
-            if not candidates:
-                raise RuntimeError("Download finished but media file was not found")
-            filepath = str(candidates[0])
-    with get_conn() as conn:
-        cur = conn.execute(
-            """INSERT INTO sources(project_id,kind,source_name,source_id,url,file_path,created_at)
-               VALUES (?,'url',?,?,?,?,?)""",
-            (project_id, info.get("title") or url[:120], str(info.get("id") or ""),
-             url, str(filepath), now_iso()),
-        )
-        sid = cur.lastrowid
-    meta = probe_source(sid)
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(clean_url, download=True)
+            if info is None:
+                raise IngestError("download_failed", "yt-dlp could not extract this URL.")
+            if info.get("_type") == "playlist":
+                entries = [e for e in info.get("entries", []) if e]
+                if not entries:
+                    raise IngestError("unsupported_stream", "The playlist had no downloadable entries.")
+                info = entries[0]
+            filepath = ydl.prepare_filename(info)
+            if not Path(filepath).is_file():
+                candidates = sorted(DOWNLOAD_DIR.glob(f"{info.get('id', '*')}.*"),
+                                    key=lambda p: p.stat().st_mtime, reverse=True)
+                if not candidates:
+                    raise IngestError("download_failed", "Download finished but the media file was not found.")
+                filepath = str(candidates[0])
+    except IngestError:
+        raise
+    except Exception as exc:
+        raise classify_ingest_exception(exc) from exc
+
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                """INSERT INTO sources(project_id,kind,source_name,source_id,url,file_path,created_at)
+                   VALUES (?,'url',?,?,?,?,?)""",
+                (project_id, info.get("title") or clean_url[:120], str(info.get("id") or ""),
+                 clean_url, str(filepath), now_iso()),
+            )
+            sid = cur.lastrowid
+        meta = probe_source(sid)
+        with get_conn() as conn:
+            row = conn.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
+    except Exception as exc:
+        err = classify_ingest_exception(exc)
+        if err.code == "download_failed":
+            err = IngestError("probe_failed", f"Downloaded media could not be probed: {_clean_exc_text(exc)}")
+        raise err from exc
     return {**dict(row), "probe": meta, "uploader": info.get("uploader"), "channel": info.get("channel")}

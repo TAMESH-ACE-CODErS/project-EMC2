@@ -17,6 +17,13 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 function Write-Step($msg) { Write-Host "[EMC2] $msg" -ForegroundColor 'DarkYellow' }
 function Write-Err($msg)  { Write-Host "[EMC2] $msg" -ForegroundColor 'Red' }
 
+# Restore the host console (leave ANSI/mouse capture mode) when the launcher exits.
+function Reset-Emulation {
+    try {
+        [Console]::Write("`e[?1000l`e[?1002l`e[?1003l`e[?1006l`e[0m")
+    } catch { }
+}
+
 # 1. Python 3.11+
 $PyCmd = $null
 foreach ($candidate in @('py -3.11', 'py -3', 'python')) {
@@ -141,4 +148,5 @@ try {
         if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
     }
     Write-Step 'EMC2 stopped.'
+    Reset-Emulation
 }

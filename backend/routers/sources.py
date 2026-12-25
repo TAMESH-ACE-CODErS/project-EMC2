@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from ..db import get_conn
-from ..ingest.downloader import download_url, probe_source, register_local_file
+from ..ingest.downloader import (
+    classify_ingest_exception, download_url, probe_source, register_local_file,
+)
 from ..intelligence.transcribe import model_info, transcribe_source
 from ..models import RightsUpdate
 from ..config import TMP_WORK
 
+log = logging.getLogger("emc2.ingest")
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
 
@@ -34,7 +39,21 @@ def add_url(project_id: int = Form(...), url: str = Form(...),
     try:
         return download_url(project_id, url.strip(), cookies_from_browser)
     except Exception as exc:
-        raise HTTPException(400, str(exc))
+        err = classify_ingest_exception(exc)
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log.warning(
+            "[%s] [EMC2 INGEST REJECTED] code=%s status=%s project_id=%s url=%r reason=%s",
+            ts, err.code, err.status_code, project_id, (url or "")[:200], err.message,
+        )
+        return JSONResponse(
+            status_code=err.status_code,
+            content={
+                "detail": err.message,
+                "code": err.code,
+                "reason": err.message,
+                "url": (url or "").strip()[:300],
+            },
+        )
 
 
 @router.post("/upload", status_code=201)

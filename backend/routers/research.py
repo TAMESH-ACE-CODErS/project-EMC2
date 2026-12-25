@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 
 from ..db import get_conn, jdump, now_iso
 from ..intelligence.research import cloud_available, suggest
-from ..models import ResearchIn
+from ..models import DecisionIn, ResearchIn
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 
@@ -74,12 +74,20 @@ def research(body: ResearchIn):
 
 
 @router.patch("/{suggestion_id}/decision")
-def set_decision(suggestion_id: int, decision: str):
-    if decision not in ("accepted", "rejected", "edited", "pending"):
-        raise HTTPException(400, "Invalid decision")
+def set_decision(suggestion_id: int, body: DecisionIn | None = None, decision: str | None = None):
+    """Accept a JSON body ``{"decision": "accepted"}``.
+
+    A legacy ``?decision=accepted`` query parameter is still supported.
+    """
+    value = body.decision if body is not None else decision
+    if value is None:
+        raise HTTPException(422, "Missing 'decision' field — send JSON {\"decision\": \"accepted|rejected|edited|pending\"}")
+    if value not in ("accepted", "rejected", "edited", "pending"):
+        raise HTTPException(400, "Invalid decision — use accepted, rejected, edited or pending")
     with get_conn() as conn:
-        conn.execute("UPDATE ai_suggestions SET user_decision=? WHERE id=?", (decision, suggestion_id))
+        row = conn.execute("SELECT id FROM ai_suggestions WHERE id=?", (suggestion_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Suggestion not found")
+        conn.execute("UPDATE ai_suggestions SET user_decision=? WHERE id=?", (value, suggestion_id))
         row = conn.execute("SELECT * FROM ai_suggestions WHERE id=?", (suggestion_id,)).fetchone()
-    if not row:
-        raise HTTPException(404, "Suggestion not found")
     return dict(row)

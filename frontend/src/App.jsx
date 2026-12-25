@@ -1,31 +1,25 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import {
-  Sliders, Stamp, Clapperboard, BookOpenCheck, Send, BarChart3, Trash2, Plus, X,
-} from 'lucide-react'
-import { api } from './api.js'
-import Header from './components/Header.jsx'
-import SourcePanel from './components/SourcePanel.jsx'
+import { api, subscribeErrors, clearErrorLog } from './api.js'
+import Sidebar, { SECTIONS } from './components/Sidebar.jsx'
+import StatusBar from './components/StatusBar.jsx'
+import HomePanel from './components/HomePanel.jsx'
+import SourcesView from './components/SourcesView.jsx'
 import TranscriptWorkspace from './components/TranscriptWorkspace.jsx'
 import ReviewDeck from './components/ReviewDeck.jsx'
-import WatermarkStudio from './components/WatermarkStudio.jsx'
 import MontageBuilder from './components/MontageBuilder.jsx'
 import ResearchPanel from './components/ResearchPanel.jsx'
 import AutomationPanel from './components/AutomationPanel.jsx'
 import Dashboard from './components/Dashboard.jsx'
+import WatermarkStudio from './components/WatermarkStudio.jsx'
 import RetentionPanel from './components/RetentionPanel.jsx'
-
-const TABS = [
-  ['console', 'Console', Sliders],
-  ['watermark', 'Watermark', Stamp],
-  ['montage', 'Montage', Clapperboard],
-  ['research', 'Research', BookOpenCheck],
-  ['automation', 'Automation', Send],
-  ['analytics', 'Analytics', BarChart3],
-  ['retention', 'Retention', Trash2],
-]
+import ErrorToast from './components/ErrorToast.jsx'
+import ErrorDrawer from './components/ErrorDrawer.jsx'
 
 export default function App() {
-  const [tab, setTab] = useState('console')
+  const [section, setSection] = useState('home')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [health, setHealth] = useState(null)
   const [projects, setProjects] = useState([])
   const [projectId, setProjectId] = useState(null)
@@ -42,12 +36,10 @@ export default function App() {
   const [feedback, setFeedback] = useState(null)
   const [oauth, setOauth] = useState(null)
   const [killSwitch, setKillSwitch] = useState(false)
+  const [configStatus, setConfigStatus] = useState(null)
   const [toast, setToast] = useState(null)
-  const [newProject, setNewProject] = useState(false)
-  const [npName, setNpName] = useState('')
-  const [npDesc, setNpDesc] = useState('')
-  const [npGenres, setNpGenres] = useState('')
-  const [npConf, setNpConf] = useState(50)
+  const [errorLog, setErrorLog] = useState([])
+  const [apiError, setApiError] = useState(null)
 
   const notify = useCallback((message, isErr = false) => {
     setToast({ message, isErr, id: Date.now() })
@@ -57,6 +49,13 @@ export default function App() {
     const t = setTimeout(() => setToast(null), 5200)
     return () => clearTimeout(t)
   }, [toast])
+
+  // Subscribe to the shared error ring buffer (max 50 entries) so the
+  // Recent Errors badge/drawer and the API-error toast stay in sync.
+  useEffect(() => subscribeErrors((log) => {
+    setErrorLog(log)
+    if (log.length) setApiError(log[0])
+  }), [])
 
   const project = projects.find((p) => p.id === projectId) || projects[0] || null
   const projectSources = sources.filter((s) => s.project_id === project?.id)
@@ -68,7 +67,7 @@ export default function App() {
   const loadAll = useCallback(async () => {
     try {
       const [
-        h, pr, sr, cl, ca, wp, co, su, qu, da, fb, oa,
+        h, pr, sr, cl, ca, wp, co, su, qu, da, fb, oa, cs,
       ] = await Promise.all([
         api.get('/api/health'),
         api.get('/api/projects'),
@@ -82,6 +81,7 @@ export default function App() {
         api.get('/api/analytics/summary'),
         api.get('/api/analytics/feedback'),
         api.get('/api/publish/oauth/status'),
+        api.get('/api/system/config-status'),
       ])
       const details = await Promise.all(pr.map((p) => api.get(`/api/projects/${p.id}`)))
       setHealth(h)
@@ -97,6 +97,7 @@ export default function App() {
       setDashboard(da)
       setFeedback(fb)
       setOauth(oa)
+      setConfigStatus(cs)
       if (!projectId && pr.length) setProjectId(pr[0].id)
       if (!sourceId && sr.length) setSourceId(sr[0].id)
     } catch (e) { notify(`Backend unavailable: ${e.message}`, true) }
@@ -122,7 +123,7 @@ export default function App() {
     const obs = new MutationObserver(bind)
     obs.observe(document.body, { childList: true, subtree: true })
     return () => obs.disconnect()
-  }, [tab])
+  }, [section])
 
   const loadTranscript = useCallback(async (sid) => {
     if (!sid) { setTranscript({ words: [] }); return }
@@ -159,101 +160,152 @@ export default function App() {
       await loadAll()
     } catch (e) { notify(e.message, true) }
   }
-  const createProject = async () => {
-    if (!npName.trim()) return
-    try {
-      const r = await api.post('/api/projects', {
-        name: npName.trim(), description: npDesc,
-        allowed_genres: npGenres.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
-        min_confidence_pct: Number(npConf),
-      })
-      setProjectId(r.id)
-      setNewProject(false)
-      setNpName(''); setNpDesc(''); setNpGenres('')
-      notify(`Project created: ${r.name}`)
-      await loadAll()
-    } catch (e) { notify(e.message, true) }
-  }
+  const onSelectProject = useCallback((id) => {
+    setProjectId(id)
+    setSourceId(null)
+  }, [])
+  const onProjectCreated = useCallback(async (id) => {
+    setProjectId(id)
+    await loadAll()
+  }, [loadAll])
   const refresh = async () => { await loadAll(); if (activeSource?.id) await loadTranscript(activeSource.id) }
 
+  const currentSection = SECTIONS.find((s) => s.key === section) || SECTIONS[0]
+
   return (
-    <div className="shell">
-      <Header
-        projects={projects} project={project} health={health} killSwitch={killSwitch}
-        onSelectProject={(id) => { setProjectId(id); setSourceId(null) }}
-        onCreateProject={() => setNewProject(true)}
-        onChangeMode={onChangeMode} onCleanTemp={onCleanTemp} onKillSwitch={onKillSwitch}
+    <div className="app-shell">
+      <Sidebar
+        section={section}
+        onNavigate={setSection}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
-      <nav className="tabs">
-        {TABS.map(([key, label, Icon]) => (
-          <button key={key} className={`tab ${tab === key ? 'active' : ''}`} onClick={() => setTab(key)}>
-            <Icon size={13} /> {label}
-          </button>
-        ))}
-      </nav>
+      <div className="app-main">
+        <StatusBar
+          project={project}
+          onChangeMode={onChangeMode}
+          errorCount={errorLog.length}
+          onOpenErrors={() => setDrawerOpen(true)}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          onGoHome={() => setSection('home')}
+          killSwitch={killSwitch}
+          health={health}
+        />
 
-      {newProject && (
-        <div className="card" style={{ marginBottom: 18, borderColor: 'var(--gold-line)' }}>
-          <div className="card-head">
-            <div className="card-title"><Plus size={14} /> New Automation Project</div>
-            <button className="btn btn-sm btn-ghost" onClick={() => setNewProject(false)}><X size={13} /></button>
+        <main className="app-content">
+          <div className="section-head">
+            <span className="section-title">{currentSection.label}</span>
+            <span className="tiny muted mono">{section}</span>
           </div>
-          <div className="grid-2">
-            <div className="field"><label>Project name</label><input value={npName} onChange={(e) => setNpName(e.target.value)} placeholder="Podcast Shorts" /></div>
-            <div className="field"><label>Description (optional)</label><input value={npDesc} onChange={(e) => setNpDesc(e.target.value)} /></div>
-          </div>
-          <div className="grid-2">
-            <div className="field"><label>Allowed genres (blank = all)</label><input value={npGenres} onChange={(e) => setNpGenres(e.target.value)} placeholder="funny, comedy" /></div>
-            <div className="field"><label>Min genre confidence %</label><input type="number" value={npConf} onChange={(e) => setNpConf(e.target.value)} /></div>
-          </div>
-          <button className="btn btn-primary" onClick={createProject}>Create project</button>
-        </div>
-      )}
 
-      {!project ? (
-        <div className="empty">Loading EMC² console…</div>
-      ) : tab === 'console' ? (
-        <div className="studio-grid">
-          <SourcePanel
-            projectId={project.id} sources={sources.filter((s) => s.project_id === project.id)}
-            activeSource={activeSource} onSelect={setSourceId}
-            onChanged={refresh} notify={notify}
-          />
-          <TranscriptWorkspace
-            activeSource={activeSource} transcript={transcript} project={project}
-            presets={presets} onTranscriptChanged={loadTranscript}
-            onClipCreated={refresh} onCandidates={refresh} notify={notify}
-          />
-          <ReviewDeck
-            project={project}
-            clips={clips.filter((c) => c.project_id === project.id)}
-            candidates={candidates} onChanged={refresh}
-            onResearch={() => setTab('research')} notify={notify}
-          />
-        </div>
-      ) : tab === 'watermark' ? (
-        <WatermarkStudio presets={presets} sources={sources} activeSource={activeSource}
-          onChanged={refresh} notify={notify} />
-      ) : tab === 'montage' ? (
-        <MontageBuilder project={project}
-          clips={clips.filter((c) => c.project_id === project.id)}
-          compilations={compilations.filter((c) => c.project_id === project.id)}
-          onChanged={refresh} notify={notify} />
-      ) : tab === 'research' ? (
-        <ResearchPanel suggestions={suggestions} activeClip={activeClip}
-          onChanged={refresh} notify={notify} />
-      ) : tab === 'automation' ? (
-        <AutomationPanel project={{ ...project, guardrails, retention }}
-          guardrails={guardrails} queue={queue.filter((q) => q.project_id === project.id)}
-          oauth={oauth} killSwitch={killSwitch} onChanged={refresh} notify={notify} />
-      ) : tab === 'analytics' ? (
-        <Dashboard summary={dashboard} feedback={feedback} notify={notify} />
-      ) : (
-        <RetentionPanel project={project} retention={retention} onChanged={refresh} notify={notify} />
-      )}
+          {!project && section !== 'home' && (
+            <div className="empty">Create a project on Home first.</div>
+          )}
 
-      {toast && <div className={`toast ${toast.isErr ? 'err' : ''}`}>{toast.message}</div>}
+          {section === 'home' && (
+            <HomePanel
+              projects={projects} project={project} health={health} killSwitch={killSwitch}
+              configStatus={configStatus} sources={sources} clips={clips}
+              onChangeMode={onChangeMode} onSelectProject={onSelectProject}
+              onProjectCreated={onProjectCreated} onChanged={refresh}
+              onOpenSection={setSection} onSelectSource={setSourceId} notify={notify}
+            />
+          )}
+
+          {section === 'sources' && (
+            <SourcesView
+              project={project} sources={sources} activeSource={activeSource} transcript={transcript}
+              onSelect={setSourceId} onChanged={refresh} notify={notify}
+              onOpenClips={() => setSection('clips')}
+            />
+          )}
+
+          {section === 'clips' && project && (
+            <div className="studio-grid">
+              <TranscriptWorkspace
+                activeSource={activeSource} transcript={transcript} project={project}
+                presets={presets} onTranscriptChanged={loadTranscript}
+                onClipCreated={refresh} onCandidates={refresh} notify={notify}
+              />
+              <ReviewDeck
+                project={project}
+                clips={clips.filter((c) => c.project_id === project.id)}
+                candidates={candidates} onChanged={refresh}
+                onResearch={() => setSection('research')} notify={notify}
+              />
+            </div>
+          )}
+
+          {section === 'montage' && project && (
+            <MontageBuilder
+              project={project}
+              clips={clips.filter((c) => c.project_id === project.id)}
+              compilations={compilations.filter((c) => c.project_id === project.id)}
+              onChanged={refresh} notify={notify}
+            />
+          )}
+
+          {section === 'research' && (
+            <ResearchPanel suggestions={suggestions} activeClip={activeClip}
+              onChanged={refresh} notify={notify} />
+          )}
+
+          {section === 'publish' && project && (
+            <>
+              <AutomationPanel
+                project={{ ...project, guardrails, retention }}
+                guardrails={guardrails}
+                queue={queue.filter((q) => q.project_id === project.id)}
+                oauth={oauth} killSwitch={killSwitch} onChanged={refresh} notify={notify}
+              />
+              <Dashboard summary={dashboard} feedback={feedback} notify={notify} />
+            </>
+          )}
+
+          {section === 'settings' && project && (
+            <>
+              <WatermarkStudio presets={presets} sources={sources} activeSource={activeSource}
+                onChanged={refresh} notify={notify} />
+              <RetentionPanel project={project} retention={retention}
+                onChanged={refresh} notify={notify} />
+              {configStatus && (
+                <div className="card">
+                  <div className="card-head">
+                    <div className="card-title">Configuration Status</div>
+                  </div>
+                  <div className="detail-grid">
+                    <div><span className="tiny muted mono">GEMINI</span><b>{configStatus.gemini ? 'ready' : 'missing'}</b></div>
+                    <div><span className="tiny muted mono">GROQ</span><b>{configStatus.groq ? 'ready' : 'missing'}</b></div>
+                    <div><span className="tiny muted mono">OPENROUTER</span><b>{configStatus.openrouter ? 'ready' : 'missing'}</b></div>
+                    <div><span className="tiny muted mono">YOUTUBE OAUTH</span><b>{configStatus.youtube_oauth ? 'ready' : 'not connected'}</b></div>
+                    <div><span className="tiny muted mono">COOKIES FROM BROWSER</span><b>{configStatus.cookies_from_browser ? 'enabled' : 'off'}</b></div>
+                    <div><span className="tiny muted mono">TTS</span><b>{configStatus.tts_enabled ? 'enabled' : 'off'}</b></div>
+                    <div><span className="tiny muted mono">LLM PROVIDER</span><b className="mono">{configStatus.llm_provider}</b></div>
+                    <div><span className="tiny muted mono">WHISPER MODEL</span><b className="mono">{configStatus.whisper_model}</b></div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {toast && <div className={`toast ${toast.isErr ? 'err' : ''}`}>{toast.message}</div>}
+        </main>
+      </div>
+
+      {apiError && <ErrorToast error={apiError} onDismiss={() => setApiError(null)} />}
+      <ErrorDrawer
+        open={drawerOpen}
+        errors={errorLog}
+        onClose={() => setDrawerOpen(false)}
+        onClear={() => {
+          clearErrorLog()
+          setErrorLog([])
+          setApiError(null)
+        }}
+      />
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Link2, Upload, ScanLine, ShieldCheck, FileVideo } from 'lucide-react'
 import { api, fmtTime } from '../api.js'
+import { validateUrl } from '../urlUtils.js'
 
 export default function SourcePanel({
   projectId, sources, activeSource, onSelect, onChanged, notify,
@@ -8,9 +9,14 @@ export default function SourcePanel({
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState(false)
+  const urlError = url.trim() ? validateUrl(url) : ''
 
   const addUrl = async () => {
-    if (!url.trim()) return
+    const invalid = validateUrl(url)
+    if (invalid) {
+      if (url.trim()) notify(invalid, true)
+      return
+    }
     setBusy(true)
     try {
       const fd = new FormData()
@@ -56,13 +62,18 @@ export default function SourcePanel({
           <span className="tiny muted">URL / STREAM / FILE</span>
         </div>
         <div className="field">
-          <label>YouTube or stream URL</label>
+          <label htmlFor="emc2-source-url">YouTube or stream URL</label>
           <div className="row">
-            <input type="url" value={url} onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://youtube.com/watch?v=..." onKeyDown={(e) => e.key === 'Enter' && addUrl()} />
-            <button className="btn btn-primary" onClick={addUrl} disabled={busy || !url.trim()} title="Download with yt-dlp">
-              <Link2 size={13} />
+            <input id="emc2-source-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://youtube.com/watch?v=..." onKeyDown={(e) => e.key === 'Enter' && addUrl()}
+              aria-invalid={!!urlError} aria-describedby="emc2-source-url-hint" />
+            <button className="btn btn-primary" onClick={addUrl}
+              disabled={busy || !url.trim() || !!urlError} title="Download with yt-dlp">
+              <Link2 size={13} /> {busy ? 'Working…' : 'Add'}
             </button>
+          </div>
+          <div id="emc2-source-url-hint" className={`field-hint ${urlError ? 'error' : ''}`}>
+            {urlError || 'Supports YouTube, public streams and yt-dlp extractors. Failures explain the exact reason.'}
           </div>
         </div>
         <label
@@ -74,9 +85,9 @@ export default function SourcePanel({
           onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files[0]) }}
         >
           <Upload size={18} className="gold" />
-          <div>Drop local .mp4 / .mkv / .mov / .webm</div>
-          <div className="tiny">or click to browse</div>
-          <input id="emc2-file" type="file" accept="video/*,audio/*" hidden
+          <div>{busy ? 'Working…' : 'Drop local .mp4 / .mkv / .mov / .webm'}</div>
+          <div className="tiny">{busy ? 'Downloading / probing source, please wait' : 'or click to browse'}</div>
+          <input id="emc2-file" type="file" accept="video/*,audio/*" hidden disabled={busy}
             onChange={(e) => upload(e.target.files[0])} />
         </label>
       </div>

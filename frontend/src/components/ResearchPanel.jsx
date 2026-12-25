@@ -6,6 +6,7 @@ export default function ResearchPanel({ suggestions, activeClip, onChanged, noti
   const [text, setText] = useState('')
   const [web, setWeb] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [deciding, setDeciding] = useState(null)
   const [selected, setSelected] = useState(null)
 
   const run = async () => {
@@ -20,10 +21,14 @@ export default function ResearchPanel({ suggestions, activeClip, onChanged, noti
     } catch (e) { notify(e.message, true) } finally { setBusy(false) }
   }
   const decide = async (id, decision) => {
-    await api.patch(`/api/research/${id}/decision`, decision)
-    notify(`Marked ${decision}`)
-    setSelected((s) => s && s.id === id ? { ...s, user_decision: decision } : s)
-    onChanged()
+    if (deciding) return
+    setDeciding(id)
+    try {
+      await api.patch(`/api/research/${id}/decision`, { decision })
+      notify(`Marked ${decision}`)
+      setSelected((s) => s && s.id === id ? { ...s, user_decision: decision } : s)
+      onChanged()
+    } catch (e) { notify(e.message, true) } finally { setDeciding(null) }
   }
   const s = selected || suggestions[0] || null
 
@@ -90,8 +95,8 @@ export default function ResearchPanel({ suggestions, activeClip, onChanged, noti
             </div>
             {s.performance_note && <div className="item tiny muted">{s.performance_note}</div>}
             <div className="row">
-              <button className="btn btn-sm" onClick={() => decide(s.id, 'accepted')}><Check size={11} /> Accept</button>
-              <button className="btn btn-sm btn-danger" onClick={() => decide(s.id, 'rejected')}><X size={11} /> Reject</button>
+              <button className="btn btn-sm" onClick={() => decide(s.id, 'accepted')} disabled={deciding !== null}><Check size={11} /> {deciding ? '…' : 'Accept'}</button>
+              <button className="btn btn-sm btn-danger" onClick={() => decide(s.id, 'rejected')} disabled={deciding !== null}><X size={11} /> {deciding ? '…' : 'Reject'}</button>
             </div>
           </div>
         )}

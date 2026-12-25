@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .analytics.workbook import create_template, sync_workbook
 from .config import FRONTEND, HOST, PORT, TMP_WORK, ensure_dirs
@@ -17,6 +23,38 @@ from .routers import (
     analytics, clips, compilations, projects, publishing, research, sources,
     system, watermarks,
 )
+
+# Structured backend logs always go to the CMD/PowerShell console (stdout).
+log = logging.getLogger("emc2")
+if not log.handlers:
+    _console = logging.StreamHandler(sys.stdout)
+    _console.setFormatter(logging.Formatter(
+        "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s", "%Y-%m-%d %H:%M:%S"
+    ))
+    log.addHandler(_console)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+
+def format_validation_errors(errors: list[dict]) -> str:
+    parts = []
+    for err in errors or []:
+        loc = ".".join(str(x) for x in err.get("loc", [])) or "request"
+        parts.append(f"{loc}: {err.get('msg', 'invalid value')}")
+    return "; ".join(parts) or "Validation failed"
+
+
+async def _safe_request_body(request: Request, limit: int = 2000) -> str:
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return ""
+    try:
+        raw = await request.body()
+    except Exception:
+        return "<unreadable>"
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace").replace("\r", " ").replace("\n", " ")
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 @asynccontextmanager
@@ -52,6 +90,56 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+@app.exception_handler(RequestValidationError)
+async def on_validation_error(request: Request, exc: RequestValidationError):
+    body = await _safe_request_body(request)
+    errors = jsonable_encoder(exc.errors())
+    reason = format_validation_errors(exc.errors())
+    log.warning(
+        "[EMC2 API ERROR] %s %s -> 422 | body=%s | detail=%s",
+        request.method, request.url.path, body or "<empty>",
+        json.dumps(errors, ensure_ascii=False, default=str),
+    )
+    return JSONResponse(
+        status_code=422,
+        content={"detail": errors, "code": "validation_error", "reason": reason},
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def on_http_error(request: Request, exc: StarletteHTTPException):
+    body = await _safe_request_body(request)
+    detail = exc.detail
+    reason = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False, default=str)
+    log.warning(
+        "[EMC2 API ERROR] %s %s -> %s | body=%s | detail=%s",
+        request.method, request.url.path, exc.status_code, body or "<empty>", reason,
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": detail},
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(Exception)
+async def on_unhandled_error(request: Request, exc: Exception):
+    body = await _safe_request_body(request)
+    reason = f"{type(exc).__name__}: {exc}"
+    log.error(
+        "[EMC2 API ERROR] %s %s -> 500 | body=%s | detail=%s",
+        request.method, request.url.path, body or "<empty>", reason, exc_info=exc,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": f"Internal server error — {reason}",
+            "code": "internal_error",
+            "reason": reason,
+        },
+    )
+
 
 app.add_middleware(
     CORSMiddleware,

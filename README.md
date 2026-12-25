@@ -127,6 +127,8 @@ Structured performance stats feed future Semi-Auto/Auto recommendations. **No au
 
 ## Documentation
 
+- [Features & release notes](docs/FEATURES_AND_RELEASE_NOTES.md)
+- [User manual](docs/USER_MANUAL.md)
 - [Architecture & folder tree](docs/ARCHITECTURE.md)
 - [API reference](docs/API.md)
 - [YouTube OAuth & quota notes](docs/YOUTUBE_OAUTH.md)

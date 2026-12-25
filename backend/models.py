@@ -124,6 +124,10 @@ class ResearchIn(BaseModel):
     web_research: bool = False
 
 
+class DecisionIn(BaseModel):
+    decision: Literal["accepted", "rejected", "edited", "pending"]
+
+
 class GuardrailsUpdate(BaseModel):
     daily_target: int | None = None
     weekly_target: int | None = None

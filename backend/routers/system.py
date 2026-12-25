@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, HTTPException
 
 from .. import __version__
@@ -27,6 +29,24 @@ def health():
         "kill_switch": is_kill_switch_active(),
         "tmp_usage": tmp_usage(),
         "oauth_configured": oauth_configured(),
+    }
+
+
+@router.get("/system/config-status")
+def config_status():
+    """Boolean presence flags only — raw keys/secrets are never returned."""
+    def configured(*names: str) -> bool:
+        return any(bool((os.getenv(n) or "").strip()) for n in names)
+
+    return {
+        "gemini": configured("GEMINI_API_KEY"),
+        "groq": configured("GROQ_API_KEY"),
+        "openrouter": configured("OPENROUTER_API_KEY"),
+        "youtube_oauth": oauth_configured(),
+        "cookies_from_browser": configured("EMC2_COOKIES_FROM_BROWSER"),
+        "tts_enabled": configured("EMC2_TTS_ENABLED"),
+        "llm_provider": (os.getenv("EMC2_LLM_PROVIDER") or "auto").strip() or "auto",
+        "whisper_model": (os.getenv("EMC2_WHISPER_MODEL") or "base").strip() or "base",
     }
 
 
