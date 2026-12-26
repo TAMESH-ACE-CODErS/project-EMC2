@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 PUNCT_END = re.compile(r"[.!?…]$")
+INCOMPLETE_END = re.compile(r"(,|and|but|or|so|because|then)$", re.I)
 HIGH_ENERGY = re.compile(
     r"\b(ha|haha|lol|lmao|no|wait|what|omg|wow|stop|help|scared|scream|yes|why|how)\b|[!?]",
     re.I,
@@ -58,6 +59,69 @@ def snap_boundaries(
     }
 
 
+def snap_end_forward(
+    words: list[dict],
+    end: float,
+    hard_limit: float | None = None,
+    end_pad_sec: float = 1.2,
+    grace: float = 15.0,
+    min_pause: float = 0.6,
+) -> float:
+    """Never cut before the punchline.
+
+    Moves `end` forward to the next sentence-ending punctuation or natural
+    pause (>= min_pause), never landing inside a word. A dangling conjunction
+    (', and', 'but', ...) is an incomplete clause and extends to the next
+    sentence end. Stops at end + grace (storytelling payoff allowance) and
+    hard_limit (media duration), then applies the tail pad.
+    """
+    if not words:
+        return end
+    words = sorted(words, key=lambda w: float(w.get("start", 0)))
+    cap = end + max(0.0, grace)
+    if hard_limit is not None:
+        cap = min(cap, float(hard_limit))
+
+    # If end falls inside a word, move to that word's end first.
+    for w in words:
+        ws, we = float(w["start"]), float(w["end"])
+        if ws < end < we:
+            end = we
+            break
+
+    # Already at a sentence end? Just add the tail pad.
+    last = None
+    for w in words:
+        if float(w["end"]) <= end + 0.05:
+            last = w
+        else:
+            break
+    if last is not None and PUNCT_END.search(str(last.get("text", "")).strip()):
+        return round(min(end + end_pad_sec, cap), 3)
+
+    cut = None
+    for i, w in enumerate(words):
+        we = float(w["end"])
+        if we <= end:
+            continue
+        if float(w["start"]) > cap:
+            break
+        text = str(w.get("text", "")).strip()
+        if PUNCT_END.search(text):
+            cut = we
+            break
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if not INCOMPLETE_END.search(text) and (
+            nxt is None or float(nxt["start"]) - we >= min_pause
+        ):
+            cut = we
+            break
+
+    if cut is None or cut <= end:
+        return end
+    return round(min(cut + end_pad_sec, cap), 3)
+
+
 def detect_moments(
     words: list[dict],
     target_duration: float = 30.0,
@@ -65,6 +129,7 @@ def detect_moments(
     duration: float | None = None,
     min_duration: float = 20.0,
     max_duration: float = 60.0,
+    end_pad_sec: float = 1.2,
 ) -> list[dict[str, Any]]:
     """Build non-overlapping candidate windows across a long transcript.
 
@@ -92,11 +157,10 @@ def detect_moments(
     while cursor < source_end - 1.0 and len(candidates) < max_candidates:
         raw_start = cursor
         raw_end = min(source_end, raw_start + window)
-        # If the tail is too short, extend the last window (without overlap) when possible.
         remaining = source_end - raw_end
-        if 0 < remaining < min_duration and candidates:
-            # let previous window end naturally; stop to avoid a tiny orphan tail
-            break
+        if 0 < remaining < min_duration:
+            # absorb a tail too short for its own window instead of leaving a tiny orphan
+            raw_end = source_end
         st, en, _ = snap_boundaries(words, raw_start, raw_end, 0.6, 0.8, 2.0, duration)
         st = max(cursor, st)
         en = min(source_end, en)
@@ -104,8 +168,12 @@ def detect_moments(
             st, en = raw_start, raw_end
         if en - st > max_duration:
             en = st + max_duration
+        # Never cut before the punchline: land the end on the next sentence end
+        # or natural pause, with up to +15s grace past max_duration.
+        en = snap_end_forward(words, en, source_end, end_pad_sec)
         if en - st < min_duration and (source_end - st) >= min_duration:
             en = min(source_end, st + min_duration)
+            en = snap_end_forward(words, en, source_end, end_pad_sec)
         if en <= st + 1.5:
             cursor = raw_end
             continue

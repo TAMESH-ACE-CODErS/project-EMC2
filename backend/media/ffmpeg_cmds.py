@@ -198,6 +198,26 @@ def slide_segment_cmd(
     ]
 
 
+def outro_endcard_cmd(
+    ffmpeg: str,
+    audio: str | Path,
+    duration: float,
+    out: str | Path,
+    aspect: str = "9:16",
+) -> list[str]:
+    """Dark studio end-card (palette bg) that plays the outro voiceover."""
+    w, h = _size_for(aspect)
+    return [
+        ffmpeg, "-y",
+        "-f", "lavfi", "-i", f"color=c=0x0B0D10:s={w}x{h}:r=30",
+        "-i", str(audio),
+        "-t", f"{duration:.3f}",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        # shortcut: -ac 2 assumes the main clip is stereo; mono mains will fail concat
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", str(out),
+    ]
+
+
 def concat_demuxer_cmd(ffmpeg: str, list_file: str | Path, out: str | Path) -> list[str]:
     return [
         ffmpeg, "-y", "-f", "concat", "-safe", "0",

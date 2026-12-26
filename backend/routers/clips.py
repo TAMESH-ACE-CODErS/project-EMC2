@@ -8,10 +8,17 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from ..analytics.workbook import sync_workbook
-from ..db import get_conn
+from ..db import get_conn, now_iso
 from ..intelligence.genre import available_genres, train_from_confirmed
 from ..jobs import detect_candidates, export_clip
-from ..models import CandidatesRequest, ClipExportRequest, ClipUpdate
+from ..models import (
+    CandidateBatchCreate,
+    CandidateBulkAction,
+    CandidateExportBatch,
+    CandidatesRequest,
+    ClipExportRequest,
+    ClipUpdate,
+)
 
 router = APIRouter(prefix="/api/clips", tags=["clips"])
 
@@ -42,6 +49,72 @@ def run_candidates(body: CandidatesRequest):
         return detect_candidates(body)
     except Exception as exc:
         raise HTTPException(400, str(exc))
+
+
+@router.post("/candidates/batch", status_code=201)
+def batch_create_candidates(body: CandidateBatchCreate):
+    """User-selected transcript ranges become candidates in one call."""
+    for r in body.ranges:
+        if r.end_sec <= r.start_sec + 0.5:
+            raise HTTPException(
+                400, f"Invalid range {r.start_sec}-{r.end_sec}: end must come after start")
+    with get_conn() as conn:
+        if not conn.execute("SELECT id FROM sources WHERE id=?", (body.source_id,)).fetchone():
+            raise HTTPException(404, "Source not found")
+        created = []
+        for r in body.ranges:
+            cur = conn.execute(
+                "INSERT INTO candidates(source_id,start_sec,end_sec,predicted_genre,"
+                "gate_status,created_at) VALUES (?,?,?,?,?,?)",
+                (body.source_id, r.start_sec, r.end_sec, r.predicted_genre,
+                 "pending_user", now_iso()),
+            )
+            created.append(cur.lastrowid)
+    return {"created": len(created), "ids": created}
+
+
+@router.post("/candidates/bulk")
+def bulk_candidates(body: CandidateBulkAction):
+    status = "accepted" if body.action == "accept" else "rejected_user"
+    placeholders = ",".join("?" * len(body.ids))
+    with get_conn() as conn:
+        conn.execute(f"UPDATE candidates SET gate_status=? WHERE id IN ({placeholders})",
+                     [status, *body.ids])
+        updated = conn.execute(
+            f"SELECT COUNT(*) AS n FROM candidates WHERE id IN ({placeholders})",
+            body.ids).fetchone()["n"]
+    return {"updated": updated, "action": body.action, "status": status}
+
+
+@router.post("/candidates/export")
+def export_candidates(body: CandidateExportBatch):
+    """Export several candidates sequentially; per-candidate failures don't stop the batch."""
+    placeholders = ",".join("?" * len(body.ids))
+    with get_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM candidates WHERE id IN ({placeholders})",
+                            body.ids).fetchall()
+    if not rows:
+        raise HTTPException(404, "No candidates found")
+    exported, failures = [], []
+    for row in rows:
+        try:
+            clip = export_clip(ClipExportRequest(
+                project_id=body.project_id, source_id=row["source_id"],
+                start_sec=row["start_sec"], end_sec=row["end_sec"],
+                aspect_ratio=body.aspect_ratio, crop_mode=body.crop_mode,
+                captions_enabled=body.captions_enabled,
+                normalize_audio=body.normalize_audio,
+                use_smart_boundaries=body.use_smart_boundaries,
+                end_pad_sec=body.end_pad_sec,
+                confirmed_genre=row["predicted_genre"] or None,
+                genre_confidence=row["genre_confidence"],
+            ))
+            exported.append({"candidate_id": row["id"], "clip_id": clip["id"],
+                             "filename": clip["filename"]})
+        except Exception as exc:
+            failures.append({"candidate_id": row["id"], "error": str(exc)})
+    sync_workbook()
+    return {"exported": exported, "failures": failures}
 
 
 @router.get("")

@@ -10,9 +10,40 @@ export default function ReviewDeck({
   const [selectedId, setSelectedId] = useState(null)
   const [editGenre, setEditGenre] = useState('')
   const [editing, setEditing] = useState(false)
+  const [checkedIds, setCheckedIds] = useState([])
+  const [bulkBusy, setBulkBusy] = useState(false)
 
   const list = view === 'clips' ? clips : candidates
   const selected = list.find((x) => x.id === selectedId) || list[0] || null
+
+  const toggleCheckItem = (id, ev) => {
+    ev.stopPropagation()
+    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const bulk = async (action) => {
+    if (!checkedIds.length) return
+    try {
+      const r = await api.post('/api/clips/candidates/bulk', { ids: checkedIds, action })
+      notify(`${action === 'accept' ? 'Accepted' : 'Rejected'} ${r.updated} candidates`)
+      setCheckedIds([])
+      await onChanged()
+    } catch (e) { notify(e.message, true) }
+  }
+
+  const exportSelected = async () => {
+    if (!checkedIds.length) return
+    setBulkBusy(true)
+    try {
+      const r = await api.post('/api/clips/candidates/export', {
+        ids: checkedIds, project_id: project.id,
+      })
+      const failNote = r.failures?.length ? ` · ${r.failures.length} failed` : ''
+      notify(`Exported ${r.exported.length} clips${failNote}`, !!r.failures?.length)
+      setCheckedIds([])
+      await onChanged()
+    } catch (e) { notify(e.message, true) } finally { setBulkBusy(false) }
+  }
 
   const act = async (status) => {
     if (!selected || view !== 'clips') return
@@ -73,14 +104,42 @@ export default function ReviewDeck({
         </div>
       )}
 
+      {view === 'candidates' && candidates.length > 0 && (
+        <div className="row row-wrap" style={{ marginBottom: 12, gap: 8 }}>
+          <button className="btn btn-sm" onClick={() => setCheckedIds(candidates.map((x) => x.id))}>
+            Select all
+          </button>
+          <button className="btn btn-sm" disabled={!checkedIds.length}
+            onClick={() => setCheckedIds([])}>Clear</button>
+          <button className="btn btn-sm" disabled={!checkedIds.length} onClick={() => bulk('accept')}>
+            <Check size={11} /> Accept selected ({checkedIds.length})
+          </button>
+          <button className="btn btn-sm" disabled={!checkedIds.length} onClick={() => bulk('reject')}>
+            <X size={11} /> Reject selected
+          </button>
+          <button className="btn btn-sm btn-primary" disabled={!checkedIds.length || bulkBusy} onClick={exportSelected}>
+            <Send size={11} /> {bulkBusy ? 'Rendering…' : 'Export selected'}
+          </button>
+        </div>
+      )}
+
       <div className="item-list" style={{ maxHeight: 520 }}>
         {list.length === 0 && <div className="empty">No {view} yet</div>}
         {list.map((x) => (
           <div key={x.id} className={`item ${selected?.id === x.id ? 'active' : ''}`}
             onClick={() => setSelectedId(x.id)} style={{ cursor: 'pointer' }}>
             <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-              <div className="item-title mono" style={{ fontSize: 11 }}>
-                {view === 'clips' ? x.filename : `${fmtTime(x.start_sec)} → ${fmtTime(x.end_sec)}`}
+              <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                {view === 'candidates' && (
+                  <label className="check" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={checkedIds.includes(x.id)}
+                      onClick={(e) => toggleCheckItem(x.id, e)} onChange={() => {}}
+                      aria-label="Select candidate" />
+                  </label>
+                )}
+                <div className="item-title mono" style={{ fontSize: 11 }}>
+                  {view === 'clips' ? x.filename : `${fmtTime(x.start_sec)} → ${fmtTime(x.end_sec)}`}
+                </div>
               </div>
               <span className={`status-pill ${x.status || x.gate_status || ''}`}>
                 {x.status || x.gate_status}

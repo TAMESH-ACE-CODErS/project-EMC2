@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.intelligence.boundaries import detect_moments, snap_boundaries
+from backend.intelligence.boundaries import detect_moments, snap_boundaries, snap_end_forward
 from backend.intelligence.genre import score_genres
 from backend.intelligence.quality import boundary_quality, context_completeness
 from backend.ingest.downloader import _YdlLogCollector, classify_ytdlp_error, normalize_media_url
 from backend.jobs import clip_filename
 from backend.media import ffmpeg_cmds as c
+from backend.media.outro import resolve_outro_text
 from backend.media.watermark import hex_to_rgb, watermark_xy
 
 
@@ -160,3 +161,66 @@ def test_detect_moments_multi_window_long_video():
     for a, b in zip(ordered, ordered[1:]):
         assert a["end_sec"] <= b["start_sec"] + 0.01
         assert 20.0 <= (a["end_sec"] - a["start_sec"]) <= 61.0
+
+
+def test_snap_end_forward_never_cuts_punchline():
+    words = [
+        {"text": "so", "start": 0.0, "end": 0.4},
+        {"text": "then", "start": 0.4, "end": 0.8},
+        {"text": "he", "start": 0.8, "end": 1.2},
+        {"text": "said", "start": 1.2, "end": 1.6},
+        {"text": "wait", "start": 1.6, "end": 2.0},
+        {"text": "for", "start": 2.0, "end": 2.4},
+        {"text": "it.", "start": 2.4, "end": 2.8},
+    ]
+    # mid-clause cut extends forward to the sentence end + tail pad
+    assert snap_end_forward(words, 2.2) == 4.0
+    # already at a sentence end: just add the tail pad
+    assert snap_end_forward(words, 2.8) == 4.0
+    # hard limit (media duration) wins over the grace allowance
+    assert snap_end_forward(words, 2.2, hard_limit=2.5) == 2.5
+    # a cut inside a word never lands inside a word
+    r = snap_end_forward(words, 1.15)
+    assert not any(float(w["start"]) < r < float(w["end"]) for w in words)
+
+
+def test_snap_end_forward_incomplete_clause_extends():
+    words = [
+        {"text": "it", "start": 0.0, "end": 0.3},
+        {"text": "was", "start": 0.3, "end": 0.6},
+        {"text": "funny,", "start": 0.6, "end": 1.0},
+        {"text": "but", "start": 1.0, "end": 1.3},
+        {"text": "wait.", "start": 1.3, "end": 1.8},
+    ]
+    # ending on a dangling ", but" clause extends to the next sentence end
+    assert snap_end_forward(words, 1.0) == 3.0
+
+
+def test_detect_moments_ends_on_punchline():
+    # 80s of dense words (no punctuation) with one "punchline!" at 64s.
+    words = [{"text": f"w{i}", "start": i * 0.8, "end": i * 0.8 + 0.8} for i in range(80)]
+    words.append({"text": "punchline!", "start": 64.0, "end": 65.2})
+    moments = detect_moments(words, target_duration=30.0, max_candidates=3,
+                            duration=80.0, min_duration=20.0, max_duration=60.0)
+    cover = [m for m in moments if m["start_sec"] <= 64.0 <= m["end_sec"]]
+    assert cover, "no candidate window covers the punchline"
+    assert cover[0]["end_sec"] >= 65.2  # never cut before the payoff
+
+
+def test_resolve_outro_text():
+    assert resolve_outro_text("none") == ""
+    assert resolve_outro_text(None) == ""
+    assert resolve_outro_text("follow") == "Follow for more stories like this."
+    assert "part two" in resolve_outro_text("part2")
+    assert resolve_outro_text("custom", "  Subscribe now!  ") == "Subscribe now!"
+    assert resolve_outro_text("custom", None) == ""
+    assert len(resolve_outro_text("custom", "x" * 300)) == 200
+
+
+def test_outro_endcard_cmd():
+    cmd = c.outro_endcard_cmd("ffmpeg", "outro.mp3", 3.2, "card.mp4", aspect="9:16")
+    assert "color=c=0x0B0D10:s=1080x1920:r=30" in cmd
+    assert cmd[cmd.index("-t") + 1] == "3.200"
+    assert "-shortest" in cmd
+    # stereo audio matches the main clip for concat
+    assert cmd[cmd.index("-ac") + 1] == "2"

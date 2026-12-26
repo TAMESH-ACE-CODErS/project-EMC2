@@ -29,11 +29,14 @@ export default function TranscriptWorkspace({
   const [sel, setSel] = useState({ start: 0, end: 0 })
   const [activeSent, setActiveSent] = useState(-1)
   const [busy, setBusy] = useState(false)
+  const [checked, setChecked] = useState([])
+  const lastCheckRef = useRef(-1)
   const [opts, setOpts] = useState({
     aspect_ratio: '9:16', crop_mode: 'blurred_bg',
     captions_enabled: false, watermark_enabled: false, watermark_preset_id: null,
     normalize_audio: true, remove_silence: false, use_smart_boundaries: true,
     pad_pre: 2, pad_post: 2, confirmed_genre: '', genre_confidence: '',
+    outro_template: 'none', outro_text: '',
   })
   const set = (k, v) => setOpts((o) => ({ ...o, [k]: v }))
 
@@ -42,6 +45,8 @@ export default function TranscriptWorkspace({
     setDuration(activeSource?.duration_sec || 0)
     setSel({ start: 0, end: 0 })
     setActiveSent(-1)
+    setChecked([])
+    lastCheckRef.current = -1
   }, [activeSource?.id])
 
   const words = transcript?.words || []
@@ -95,6 +100,42 @@ export default function TranscriptWorkspace({
     } catch (e) { notify(e.message, true) } finally { setBusy(false) }
   }
 
+  const toggleCheck = (idx, ev) => {
+    ev.stopPropagation()
+    if (ev.shiftKey && lastCheckRef.current >= 0 && lastCheckRef.current !== idx) {
+      const a = Math.min(lastCheckRef.current, idx)
+      const b = Math.max(lastCheckRef.current, idx)
+      setChecked((prev) => {
+        const range = []
+        for (let i = a; i <= b; i++) range.push(i)
+        return [...new Set([...prev, ...range])].sort((x, y) => x - y)
+      })
+    } else {
+      lastCheckRef.current = idx
+      setChecked((prev) => (prev.includes(idx)
+        ? prev.filter((i) => i !== idx)
+        : [...prev, idx].sort((x, y) => x - y)))
+    }
+  }
+
+  const createCandidates = async () => {
+    if (!checked.length || !activeSource) return
+    setBusy(true)
+    try {
+      const ranges = checked.map((i) => ({
+        start_sec: +sentences[i][0].start.toFixed(2),
+        end_sec: +sentences[i][sentences[i].length - 1].end.toFixed(2),
+      }))
+      const r = await api.post('/api/clips/candidates/batch', {
+        source_id: activeSource.id, project_id: project.id, ranges,
+      })
+      notify(`Created ${r.created} candidates from selection`)
+      setChecked([])
+      lastCheckRef.current = -1
+      onCandidates?.(r)
+    } catch (e) { notify(e.message, true) } finally { setBusy(false) }
+  }
+
   const exportClip = async () => {
     if (!activeSource || sel.end <= sel.start) {
       notify('Select a transcript sentence or set start/end first', true)
@@ -113,6 +154,9 @@ export default function TranscriptWorkspace({
         normalize_audio: opts.normalize_audio, remove_silence: opts.remove_silence,
         use_smart_boundaries: opts.use_smart_boundaries,
         pad_pre: Number(opts.pad_pre) || 2, pad_post: Number(opts.pad_post) || 2,
+        end_pad_sec: 1.2,
+        outro_template: opts.outro_template,
+        outro_text: opts.outro_template === 'custom' ? ((opts.outro_text || '').trim() || null) : null,
       }
       if (opts.confirmed_genre) body.confirmed_genre = opts.confirmed_genre
       if (opts.genre_confidence) body.genre_confidence = Number(opts.genre_confidence)
@@ -191,6 +235,19 @@ export default function TranscriptWorkspace({
           <div className="card-title"><Captions size={14} /> <span className="card-num">05</span> Transcript-Alongside-Video</div>
           <span className="tiny mono muted">{words.length} WORDS · CLICK WORD TO SEEK</span>
         </div>
+        {sentences.length > 0 && (
+          <div className="row row-wrap" style={{ marginBottom: 10, gap: 8 }}>
+            <button className="btn btn-sm" onClick={createCandidates} disabled={busy || !checked.length}>
+              <Scissors size={11} /> Create candidates from selected ({checked.length})
+            </button>
+            {checked.length > 0 && (
+              <button className="btn btn-sm" onClick={() => { setChecked([]); lastCheckRef.current = -1 }}>
+                Clear
+              </button>
+            )}
+            <span className="tiny muted">Check sentences · Shift-click for ranges</span>
+          </div>
+        )}
         <div className="transcript">
           {sentences.length === 0 ? (
             <div className="empty">Run transcription to see word-level timestamps here</div>
@@ -200,6 +257,11 @@ export default function TranscriptWorkspace({
             return (
               <div key={idx} className={`sentence ${activeSent === idx ? 'selected' : ''}`}>
                 <div className="sentence-meta">
+                  <label className="check" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={checked.includes(idx)}
+                      onClick={(e) => toggleCheck(idx, e)} onChange={() => {}}
+                      aria-label="Select sentence" />
+                  </label>
                   <span className="tiny mono gold">{fmtTime(st)} — {fmtTime(en)}</span>
                   <button className="btn btn-sm" onClick={() => selectSentence(idx, grp)}>
                     <Scissors size={10} /> Clip sentence
@@ -281,6 +343,28 @@ export default function TranscriptWorkspace({
             <input type="text" placeholder="auto-detect" value={opts.confirmed_genre}
               onChange={(e) => set('confirmed_genre', e.target.value)} />
           </div>
+          <div className="field">
+            <label>Outro voiceover (CTA)</label>
+            <select value={opts.outro_template} onChange={(e) => set('outro_template', e.target.value)}>
+              <option value="none">None</option>
+              <option value="follow">Follow for more</option>
+              <option value="part2">Full story · Part 2</option>
+              <option value="bio">Full info in bio</option>
+              <option value="custom">Custom text</option>
+            </select>
+          </div>
+          {opts.outro_template === 'custom' && (
+            <div className="field">
+              <label>Custom outro text</label>
+              <input type="text" maxLength={200} placeholder="Closing CTA line (spoken, ~200 chars)"
+                value={opts.outro_text} onChange={(e) => set('outro_text', e.target.value)} />
+            </div>
+          )}
+          {opts.outro_template !== 'none' && (
+            <span className="tiny muted" style={{ gridColumn: '1 / -1' }}>
+              Spoken end-card appended via Vaaya TTS · needs VAAYA_API_KEY in .env
+            </span>
+          )}
         </div>
         <button className="btn btn-primary btn-block" onClick={exportClip} disabled={busy || !activeSource}>
           <Scissors size={13} /> {busy ? 'Rendering…' : 'Export clip → {genre}(conf)(seed).mp4'}

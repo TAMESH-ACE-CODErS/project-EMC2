@@ -64,6 +64,9 @@ class ClipExportRequest(BaseModel):
     pad_pre: float = 0.0
     pad_post: float = 0.0
     use_smart_boundaries: bool = False
+    end_pad_sec: float = 1.2
+    outro_template: Literal["none", "follow", "part2", "bio", "custom"] = "none"
+    outro_text: str | None = None
 
 
 class CandidatesRequest(BaseModel):
@@ -73,6 +76,35 @@ class CandidatesRequest(BaseModel):
     min_duration_sec: float = 20.0
     max_duration_sec: float = 60.0
     max_candidates: int = 8
+    end_pad_sec: float = 1.2
+
+
+class CandidateRange(BaseModel):
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(gt=0)
+    predicted_genre: str | None = None
+
+
+class CandidateBatchCreate(BaseModel):
+    source_id: int
+    project_id: int
+    ranges: list[CandidateRange] = Field(min_length=1, max_length=50)
+
+
+class CandidateBulkAction(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=300)
+    action: Literal["accept", "reject"]
+
+
+class CandidateExportBatch(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
+    project_id: int
+    aspect_ratio: Aspect = "9:16"
+    crop_mode: CropMode = "blurred_bg"
+    captions_enabled: bool = False
+    normalize_audio: bool = True
+    use_smart_boundaries: bool = True
+    end_pad_sec: float = 1.2
 
 
 class ClipUpdate(BaseModel):

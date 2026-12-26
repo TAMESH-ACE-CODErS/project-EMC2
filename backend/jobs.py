@@ -10,13 +10,14 @@ from .analytics.workbook import sync_workbook
 from .config import EXPORTS, TMP_WORK, WHISPER_MODEL, WHISPER_COMPUTE
 from .db import get_conn, jdump, now_iso
 from .ingest.downloader import probe_source
-from .intelligence.boundaries import detect_moments, snap_boundaries
+from .intelligence.boundaries import detect_moments, snap_boundaries, snap_end_forward
 from .intelligence.duplicate import duplicate_score, store_clip_hashes
 from .intelligence.genre import score_genres
 from .intelligence.quality import compute_quality
 from .intelligence.transcribe import transcribe_source
 from .media.captions import write_ass
 from .media.ffmpeg_cmds import ASPECT_SIZES, thumbnail_cmd, trim_render_cmd
+from .media.outro import append_outro, resolve_outro_text
 from .media.render import binary, run_ffmpeg
 from .media.watermark import render_watermark_png
 from .models import CandidatesRequest, ClipExportRequest
@@ -68,6 +69,8 @@ def export_clip(req: ClipExportRequest) -> dict:
             words, start, end, req.pad_pre or 2.0, req.pad_post or 2.0,
             duration=duration,
         )
+        # Never cut before the punchline: land on the next sentence end / pause.
+        end = snap_end_forward(words, end, duration, req.end_pad_sec)
     start, end = max(0.0, start), min(float(duration or end), end)
     if end <= start + 0.5:
         raise ValueError("Clip end must be after start")
@@ -144,6 +147,18 @@ def export_clip(req: ClipExportRequest) -> dict:
     if code != 0 or not out_path.is_file():
         raise RuntimeError(f"FFmpeg export failed: {stderr[-900:]}")
 
+    outro_text = resolve_outro_text(req.outro_template, req.outro_text)
+    if outro_text:
+        lang = "en"
+        with get_conn() as conn:
+            trow = conn.execute(
+                "SELECT language FROM transcripts WHERE source_id=? ORDER BY id DESC LIMIT 1",
+                (src["id"],),
+            ).fetchone()
+        if trow and (trow["language"] or "").lower().startswith("hi"):
+            lang = "hi"
+        append_outro(out_path, outro_text, req.aspect_ratio, lang, work)
+
     _, _, tcode = run_ffmpeg(thumbnail_cmd(binary(), out_path, min(1.0, clip_len / 3), thumb_path))
     if tcode != 0:
         thumb_path = None
@@ -210,6 +225,7 @@ def detect_candidates(req: CandidatesRequest) -> dict:
         words, req.target_duration_sec, req.max_candidates, duration,
         min_duration=getattr(req, "min_duration_sec", 20.0),
         max_duration=getattr(req, "max_duration_sec", 60.0),
+        end_pad_sec=getattr(req, "end_pad_sec", 1.2),
     )
 
     allowed = json.loads(proj["allowed_genres_json"] or "[]")
