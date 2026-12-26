@@ -46,6 +46,32 @@ def _text_window(words: list[dict], start: float, end: float) -> str:
                     if start <= float(w.get("start", 0)) <= end).strip()
 
 
+def _overlap_meta(conn, *, table: str, source_id: int, start: float, end: float,
+                  exclude_id: int | None = None) -> tuple[str | None, str | None]:
+    """Find overlapping rows in the same source and build a reuse note."""
+    assert table in ("clips", "candidates")
+    q = f"SELECT id, start_sec, end_sec FROM {table} WHERE source_id=?"
+    params: list = [source_id]
+    if exclude_id is not None:
+        q += " AND id<>?"
+        params.append(exclude_id)
+    rows = conn.execute(q, params).fetchall()
+    hits: dict[str, str] = {}
+    for r in rows:
+        rs, re_ = float(r["start_sec"]), float(r["end_sec"])
+        inter = max(0.0, min(end, re_) - max(start, rs))
+        if inter <= 0:
+            continue
+        label = "Clip" if table == "clips" else "Candidate"
+        hits[str(r["id"])] = f"{label} #{r['id']}: {rs:.2f}-{re_:.2f}s"
+    if not hits:
+        return None, None
+    info = json.dumps(hits, ensure_ascii=False)
+    note = ("Reused segment overlaps " + "; ".join(hits.values())
+            + ". Previous asset reused — tweak caption/angle before posting to another channel.")
+    return info, note
+
+
 def export_clip(req: ClipExportRequest) -> dict:
     with get_conn() as conn:
         src = conn.execute("SELECT * FROM sources WHERE id=?", (req.source_id,)).fetchone()
@@ -201,6 +227,12 @@ def export_clip(req: ClipExportRequest) -> dict:
         conn.execute("UPDATE clips SET duplicate_score=?, quality_overall=? WHERE id=?",
                      (dup, adjusted, clip_id))
     store_clip_hashes(clip_id, out_path, text)
+    with get_conn() as conn:
+        overlap_info, reuse_note = _overlap_meta(
+            conn, table="clips", source_id=req.source_id, start=start, end=end, exclude_id=clip_id)
+        if overlap_info:
+            conn.execute("UPDATE clips SET overlap_info=?, reuse_note=? WHERE id=?",
+                         (overlap_info, reuse_note, clip_id))
     sync_workbook()
     with get_conn() as conn:
         return dict(conn.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone())
@@ -226,6 +258,8 @@ def detect_candidates(req: CandidatesRequest) -> dict:
         min_duration=getattr(req, "min_duration_sec", 20.0),
         max_duration=getattr(req, "max_duration_sec", 60.0),
         end_pad_sec=getattr(req, "end_pad_sec", 1.2),
+        allow_overlap=getattr(req, "allow_overlap", True),
+        max_overlap_ratio=getattr(req, "max_overlap_ratio", 0.35),
     )
 
     allowed = json.loads(proj["allowed_genres_json"] or "[]")
@@ -252,12 +286,19 @@ def detect_candidates(req: CandidatesRequest) -> dict:
                 "audio_quality": "N/A (not rendered)",
                 "genre_ranking": ranked[:3],
             }
-            conn.execute("""
+            cur = conn.execute("""
                 INSERT INTO candidates(source_id,start_sec,end_sec,predicted_genre,
                                        genre_confidence,quality_json,gate_status,reject_reason,created_at)
                 VALUES (?,?,?,?,?,?,?,?,?)
             """, (req.source_id, m["start_sec"], m["end_sec"], genre, conf,
                   jdump(quality), gate_status, reason, now_iso()))
+            cand_id = cur.lastrowid
+            overlap_info, reuse_note = _overlap_meta(
+                conn, table="candidates", source_id=req.source_id,
+                start=m["start_sec"], end=m["end_sec"], exclude_id=cand_id)
+            if overlap_info:
+                conn.execute("UPDATE candidates SET overlap_info=?, reuse_note=? WHERE id=?",
+                             (overlap_info, reuse_note, cand_id))
             if passes:
                 accepted += 1
             else:

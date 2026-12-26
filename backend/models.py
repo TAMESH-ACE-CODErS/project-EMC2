@@ -79,6 +79,8 @@ class CandidatesRequest(BaseModel):
     max_duration_sec: float = 60.0
     max_candidates: int = 8
     end_pad_sec: float = 1.2
+    allow_overlap: bool = True
+    max_overlap_ratio: float = 0.35
 
 
 class CandidateRange(BaseModel):
@@ -109,10 +111,17 @@ class CandidateExportBatch(BaseModel):
     end_pad_sec: float = 1.2
 
 
+class ClipBatchRequest(BaseModel):
+    clip_ids: list[int] = Field(min_length=1, max_length=200)
+    dry_run: bool = False
+
+
 class ClipUpdate(BaseModel):
     confirmed_genre: str | None = None
     status: str | None = None
     genre_confidence: float | None = None
+    reuse_note: str | None = None
+    target_channel: str | None = None
 
 
 class WatermarkPresetIn(BaseModel):

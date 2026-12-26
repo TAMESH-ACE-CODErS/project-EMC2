@@ -257,7 +257,9 @@ input[type="checkbox"] { accent-color: var(--gold); width: 14px; height: 14px; c
 }
 .badge-genre { border-color: var(--gold-line); color: var(--gold); background: var(--gold-dim); }
 .badge-quality { border-color: rgba(84,185,138,.4); color: var(--ok); background: var(--ok-dim); }
+.badge-reuse { border-color: rgba(224,168,76,.45); color: var(--warn); background: rgba(224,168,76,.10); font-size: 9px; letter-spacing: .06em; }
 .badge b { font-weight: 600; }
+.reuse-note { padding: 10px; border: 1px solid var(--line-soft); background: var(--card-2); }
 .tooltip {
   position: absolute; top: calc(100% + 8px); left: 0; z-index: 60; width: 240px;
   background: var(--card-2); border: 1px solid var(--gold-line); padding: 10px;

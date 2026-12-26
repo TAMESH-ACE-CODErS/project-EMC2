@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Layers, Check, X, Edit3, Send, Sparkles, Play } from 'lucide-react'
+import { Layers, Check, X, Edit3, Send, Sparkles, Play, Download, Trash2 } from 'lucide-react'
 import { api, fmtTime } from '../api.js'
 import ScoreBadge from './ScoreBadge.jsx'
 
@@ -11,14 +11,28 @@ export default function ReviewDeck({
   const [editGenre, setEditGenre] = useState('')
   const [editing, setEditing] = useState(false)
   const [checkedIds, setCheckedIds] = useState([])
+  const [clipChecked, setClipChecked] = useState([])
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [dlBusy, setDlBusy] = useState(false)
+  const [delBusy, setDelBusy] = useState(false)
+  const [noteDraft, setNoteDraft] = useState('')
+  const [channelDraft, setChannelDraft] = useState('')
 
   const list = view === 'clips' ? clips : candidates
   const selected = list.find((x) => x.id === selectedId) || list[0] || null
 
-  const toggleCheckItem = (id, ev) => {
+  useEffect(() => {
+    setNoteDraft(selected?.reuse_note || '')
+    setChannelDraft(selected?.target_channel || '')
+  }, [selected?.id, selected?.reuse_note, selected?.target_channel])
+
+  const toggleCandidate = (id, ev) => {
     ev.stopPropagation()
     setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+  const toggleClip = (id, ev) => {
+    ev.stopPropagation()
+    setClipChecked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
   const bulk = async (action) => {
@@ -45,6 +59,62 @@ export default function ReviewDeck({
     } catch (e) { notify(e.message, true) } finally { setBulkBusy(false) }
   }
 
+  const downloadSelected = async () => {
+    if (!clipChecked.length) return
+    setDlBusy(true)
+    try {
+      const res = await fetch('/api/clips/batch-download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clip_ids: clipChecked }),
+      })
+      if (!res.ok) {
+        let msg = 'Download failed'
+        try { const j = await res.json(); msg = j.detail || msg } catch {}
+        throw new Error(msg)
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'emc2_clips.zip'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      notify(`Downloaded ${clipChecked.length} clip(s) as .zip`)
+    } catch (e) { notify(e.message, true) } finally { setDlBusy(false) }
+  }
+
+  const deleteSelected = async () => {
+    if (!clipChecked.length) return
+    setDelBusy(true)
+    try {
+      const preview = await api.post('/api/clips/batch-delete', { clip_ids: clipChecked, dry_run: true })
+      const ok = window.confirm(
+        `Delete ${preview.deleted_count} clip(s) and remove their media files?\n\nThis will free about ${preview.freed_mb} MB. This cannot be undone.`
+      )
+      if (!ok) return
+      const r = await api.post('/api/clips/batch-delete', { clip_ids: clipChecked, dry_run: false })
+      notify(`Deleted ${r.deleted_count} clip(s) · freed ${r.freed_mb} MB`)
+      setClipChecked([])
+      if (selected && clipChecked.includes(selected.id)) setSelectedId(null)
+      await onChanged()
+    } catch (e) { notify(e.message, true) } finally { setDelBusy(false) }
+  }
+
+  const saveReuse = async () => {
+    if (!selected || view !== 'clips') return
+    try {
+      await api.patch(`/api/clips/${selected.id}`, {
+        reuse_note: noteDraft,
+        target_channel: channelDraft,
+      })
+      notify('Reuse note saved')
+      await onChanged()
+    } catch (e) { notify(e.message, true) }
+  }
+
   const act = async (status) => {
     if (!selected || view !== 'clips') return
     try {
@@ -67,6 +137,7 @@ export default function ReviewDeck({
     try {
       const r = await api.post('/api/publish/queue', {
         clip_id: selected.id, project_id: project.id, approved: true,
+        description: selected.reuse_note || undefined,
       })
       notify(r.queued ? `Queued clip #${selected.id}` : `Blocked: ${r.reasons.join('; ')}`, !r.queued)
       await onChanged()
@@ -85,6 +156,10 @@ export default function ReviewDeck({
     return () => window.removeEventListener('keydown', onKey)
   }, [project.mode, view, editing, selected?.id])
 
+  const overlapCount = (x) => {
+    try { return x?.overlap_info ? Object.keys(JSON.parse(x.overlap_info)).length : 0 } catch { return 0 }
+  }
+
   return (
     <div className="card">
       <div className="card-head">
@@ -101,6 +176,19 @@ export default function ReviewDeck({
           <span className="keycap">A</span><span className="tiny muted">Approve</span>
           <span className="keycap">R</span><span className="tiny muted">Reject</span>
           <span className="keycap">E</span><span className="tiny muted">Edit</span>
+        </div>
+      )}
+
+      {view === 'clips' && clips.length > 0 && (
+        <div className="row row-wrap" style={{ marginBottom: 12, gap: 8 }}>
+          <button className="btn btn-sm" onClick={() => setClipChecked(clips.map((x) => x.id))}>Select all</button>
+          <button className="btn btn-sm" disabled={!clipChecked.length} onClick={() => setClipChecked([])}>Clear</button>
+          <button className="btn btn-sm" disabled={!clipChecked.length || dlBusy} onClick={downloadSelected}>
+            <Download size={11} /> {dlBusy ? 'Zipping…' : `Download selected (.zip)${clipChecked.length ? ` (${clipChecked.length})` : ''}`}
+          </button>
+          <button className="btn btn-sm btn-danger" disabled={!clipChecked.length || delBusy} onClick={deleteSelected}>
+            <Trash2 size={11} /> {delBusy ? 'Deleting…' : 'Delete selected'}
+          </button>
         </div>
       )}
 
@@ -133,17 +221,29 @@ export default function ReviewDeck({
                 {view === 'candidates' && (
                   <label className="check" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={checkedIds.includes(x.id)}
-                      onClick={(e) => toggleCheckItem(x.id, e)} onChange={() => {}}
+                      onClick={(e) => toggleCandidate(x.id, e)} onChange={() => {}}
                       aria-label="Select candidate" />
+                  </label>
+                )}
+                {view === 'clips' && (
+                  <label className="check" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={clipChecked.includes(x.id)}
+                      onClick={(e) => toggleClip(x.id, e)} onChange={() => {}}
+                      aria-label="Select clip" />
                   </label>
                 )}
                 <div className="item-title mono" style={{ fontSize: 11 }}>
                   {view === 'clips' ? x.filename : `${fmtTime(x.start_sec)} → ${fmtTime(x.end_sec)}`}
                 </div>
               </div>
-              <span className={`status-pill ${x.status || x.gate_status || ''}`}>
-                {x.status || x.gate_status}
-              </span>
+              <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                {view === 'clips' && overlapCount(x) > 0 && (
+                  <span className="badge badge-reuse" title={x.reuse_note || 'Shares timeline with another clip'}>REUSED SEGMENT</span>
+                )}
+                <span className={`status-pill ${x.status || x.gate_status || ''}`}>
+                  {x.status || x.gate_status}
+                </span>
+              </div>
             </div>
             {view === 'clips' ? (
               <ScoreBadge clip={x} />
@@ -151,16 +251,17 @@ export default function ReviewDeck({
               <div className="row tiny mono" style={{ gap: 8, marginTop: 4 }}>
                 <span className="gold">{x.predicted_genre} {x.genre_confidence?.toFixed(1)}%</span>
                 {x.reject_reason && <span className="danger" title={x.reject_reason}>below gate</span>}
+                {overlapCount(x) > 0 && <span className="badge badge-reuse">overlaps {overlapCount(x)}</span>}
               </div>
             )}
             <div className="tiny muted mono" style={{ marginTop: 5 }}>
               {view === 'clips'
-                ? `${x.aspect_ratio} · seed ${x.seed} · ${x.captions_enabled ? 'CAPTIONS' : 'no captions'} · ${x.watermark_preset_id ? 'WM' : 'no WM'}`
+                ? `${x.aspect_ratio} · ${x.captions_enabled ? 'CC' : 'no CC'} · ${x.watermark_preset_id ? 'WM' : 'no WM'}${x.target_channel ? ` · → ${x.target_channel}` : ''}`
                 : (x.quality_json ? `cue ${x.quality_json.cue_score ?? 'N/A'}` : '')}
             </div>
             {view === 'clips' && x.thumb_path && (
               <img src={`/api/clips/${x.id}/thumbnail`} alt="" style={{
-                width: '100%', maxHeight: 120, objectFit: 'contain', marginTop: 8,
+                width: '100%', maxHeight: 96, objectFit: 'contain', marginTop: 6,
                 border: '1px solid var(--line-soft)', background: '#000',
               }} />
             )}
@@ -170,6 +271,19 @@ export default function ReviewDeck({
 
       {selected && view === 'clips' && (
         <div style={{ borderTop: '1px solid var(--line-soft)', marginTop: 12, paddingTop: 12 }}>
+          {selected.overlap_info && (
+            <div className="reuse-note" style={{ marginBottom: 10 }}>
+              <div className="tiny gold mono" style={{ marginBottom: 4 }}>REUSED SEGMENT · avoid reposting the same angle on one channel</div>
+              <div className="tiny muted" style={{ marginBottom: 8 }}>{selected.reuse_note || 'Shares timeline with another asset.'}</div>
+              <div className="row row-wrap" style={{ gap: 8 }}>
+                <input type="text" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder="Reuse note (editable, for cross-channel posting)" style={{ flex: 1, minWidth: 180 }} />
+                <input type="text" value={channelDraft} onChange={(e) => setChannelDraft(e.target.value)}
+                  placeholder="Target channel (optional)" style={{ width: 180 }} />
+                <button className="btn btn-sm" onClick={saveReuse}>Save note</button>
+              </div>
+            </div>
+          )}
           {editing ? (
             <div className="row">
               <input type="text" value={editGenre} onChange={(e) => setEditGenre(e.target.value)}

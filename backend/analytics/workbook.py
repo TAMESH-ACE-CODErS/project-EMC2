@@ -16,7 +16,8 @@ HEADERS = {
         "ID", "Seed", "Filename", "Project", "Source Name", "Source ID", "Source URL",
         "Start", "End", "Duration", "Predicted Genre", "Genre Confidence", "Confirmed Genre",
         "Audio", "Visual", "Boundary", "Context", "Duplicate", "Quality Overall",
-        "Captions", "Watermark", "Aspect", "Model/Version", "Status", "Created At",
+        "Captions", "Watermark", "Aspect", "Model/Version", "Status",
+        "Overlap Info", "Reuse Note", "Target Channel", "Created At",
     ],
     "Publishing": [
         "Clip ID", "Platform", "Scheduled Date", "Scheduled Time", "Status",
@@ -115,7 +116,9 @@ def sync_workbook(path: Path = WORKBOOK_PATH) -> dict:
             f"=ROUND(AVERAGE(N{row_idx}:R{row_idx}),1)" if c["audio_quality"] is not None else "N/A",
             "yes" if c["captions_enabled"] else "no",
             presets.get(c["watermark_preset_id"], "None") if c["watermark_preset_id"] else "None",
-            c["aspect_ratio"], c["model_version"] or "N/A", c["status"], c["created_at"],
+            c["aspect_ratio"], c["model_version"] or "N/A", c["status"],
+            c["overlap_info"] or "N/A", c["reuse_note"] or "N/A", c["target_channel"] or "N/A",
+            c["created_at"],
         ])
         if c["duplicate_score"] is not None and c["duplicate_score"] >= 75:
             ws.cell(row_idx, 18).fill = NA_FILL

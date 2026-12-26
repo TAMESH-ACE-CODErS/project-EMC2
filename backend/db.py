@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     quality_json TEXT NOT NULL DEFAULT '{}',
     gate_status TEXT NOT NULL DEFAULT 'accepted',
     reject_reason TEXT,
+    overlap_info TEXT,
+    reuse_note TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -113,6 +115,9 @@ CREATE TABLE IF NOT EXISTS clips (
     audio_settings_json TEXT NOT NULL DEFAULT '{}',
     model_version TEXT,
     status TEXT NOT NULL DEFAULT 'created',
+    overlap_info TEXT,
+    reuse_note TEXT,
+    target_channel TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -294,6 +299,18 @@ def init_db() -> None:
             conn.execute("UPDATE projects SET auto_transcribe=1 WHERE mode='auto'")
         except sqlite3.OperationalError:
             pass  # column already exists
+        # Overlap tracking / reuse notes / channel routing (one column per ALTER).
+        for table, col in (
+            ("candidates", "overlap_info TEXT"),
+            ("candidates", "reuse_note TEXT"),
+            ("clips", "overlap_info TEXT"),
+            ("clips", "reuse_note TEXT"),
+            ("clips", "target_channel TEXT"),
+        ):
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass  # column already exists
         conn.execute(
             "INSERT OR IGNORE INTO app_settings(key, value_json) VALUES ('kill_switch', 'false')"
         )

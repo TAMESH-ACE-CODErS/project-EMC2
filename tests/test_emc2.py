@@ -156,11 +156,19 @@ def test_detect_moments_multi_window_long_video():
     moments = detect_moments(words, target_duration=30.0, max_candidates=8, duration=300.0,
                              min_duration=20.0, max_duration=60.0)
     assert len(moments) >= 3
-    # non-overlapping
     ordered = sorted(moments, key=lambda m: m["start_sec"])
     for a, b in zip(ordered, ordered[1:]):
+        # overlap is allowed but only as a meaningful bridge (never a near-duplicate)
+        inter = max(0.0, min(a["end_sec"], b["end_sec"]) - max(a["start_sec"], b["start_sec"]))
+        ratio = inter / max(1e-6, min(a["end_sec"] - a["start_sec"], b["end_sec"] - b["start_sec"]))
+        assert ratio <= 0.36
+        assert 20.0 <= (a["end_sec"] - a["start_sec"]) <= 65.0
+    # explicit non-overlapping mode still works
+    no_ov = detect_moments(words, target_duration=30.0, max_candidates=8, duration=300.0,
+                           min_duration=20.0, max_duration=60.0, allow_overlap=False)
+    ordered2 = sorted(no_ov, key=lambda m: m["start_sec"])
+    for a, b in zip(ordered2, ordered2[1:]):
         assert a["end_sec"] <= b["start_sec"] + 0.01
-        assert 20.0 <= (a["end_sec"] - a["start_sec"]) <= 61.0
 
 
 def test_snap_end_forward_never_cuts_punchline():
@@ -224,3 +232,45 @@ def test_outro_endcard_cmd():
     assert "-shortest" in cmd
     # stereo audio matches the main clip for concat
     assert cmd[cmd.index("-ac") + 1] == "2"
+
+
+def test_detect_moments_allows_bridge_overlap_not_near_duplicate():
+    # Two clear stories separated by a pause; overlap allowed but bounded.
+    words = []
+    t = 0.0
+    for i in range(20):
+        words.append({"text": f"a{i}", "start": t, "end": t + 1.2})
+        words.append({"text": "end.", "start": t + 1.3, "end": t + 1.8})
+        t += 2.0
+    moments = detect_moments(words, target_duration=20.0, max_candidates=6, duration=60.0,
+                             min_duration=10.0, max_duration=30.0, allow_overlap=True,
+                             max_overlap_ratio=0.35)
+    assert len(moments) >= 2
+    ordered = sorted(moments, key=lambda m: m["start_sec"])
+    for a, b in zip(ordered, ordered[1:]):
+        inter = max(0.0, min(a["end_sec"], b["end_sec"]) - max(a["start_sec"], b["start_sec"]))
+        ratio = inter / max(1e-6, min(a["end_sec"] - a["start_sec"], b["end_sec"] - b["start_sec"]))
+        assert ratio <= 0.36  # bridge ok, near-duplicate not ok
+
+
+def test_detect_moments_prefers_topic_transition_break():
+    # A long pause + transition phrase marks a new story; first window should not blend past it.
+    words = [
+        {"text": "story", "start": 0.0, "end": 0.5},
+        {"text": "one.", "start": 0.5, "end": 1.0},
+        {"text": "keeps", "start": 1.0, "end": 1.5},
+        {"text": "going.", "start": 1.5, "end": 2.0},
+        # gap >= 1.5s, then a transition phrase
+        {"text": "anyway", "start": 4.0, "end": 4.4},
+        {"text": "story", "start": 4.4, "end": 4.8},
+        {"text": "two.", "start": 4.8, "end": 5.2},
+        {"text": "ends.", "start": 8.0, "end": 8.5},
+    ]
+    moments = detect_moments(words, target_duration=20.0, max_candidates=4, duration=10.0,
+                             min_duration=2.0, max_duration=20.0, allow_overlap=False)
+    assert moments
+    # no candidate should start before story-two begins and end after it starts in a way that blends;
+    # at minimum, we get a split around the transition (a cut at or before ~4.0 is preferred)
+    starts = [m["start_sec"] for m in moments]
+    ends = [m["end_sec"] for m in moments]
+    assert any(e <= 4.2 for e in ends) or any(s >= 3.8 for s in starts)

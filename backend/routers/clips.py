@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from ..analytics.workbook import sync_workbook
-from ..db import get_conn, now_iso
+from ..db import get_conn, jdump, now_iso
 from ..intelligence.genre import available_genres, train_from_confirmed
 from ..jobs import detect_candidates, export_clip
 from ..models import (
@@ -16,6 +18,7 @@ from ..models import (
     CandidateBulkAction,
     CandidateExportBatch,
     CandidatesRequest,
+    ClipBatchRequest,
     ClipExportRequest,
     ClipUpdate,
 )
@@ -69,7 +72,21 @@ def batch_create_candidates(body: CandidateBatchCreate):
                 (body.source_id, r.start_sec, r.end_sec, r.predicted_genre,
                  "pending_user", now_iso()),
             )
-            created.append(cur.lastrowid)
+            cid = cur.lastrowid
+            created.append(cid)
+            # mark overlaps with existing candidates for the same source
+            rows = conn.execute(
+                "SELECT id, start_sec, end_sec FROM candidates WHERE source_id=? AND id<>?",
+                (body.source_id, cid),
+            ).fetchall()
+            hits = {str(row["id"]): f"Candidate #{row['id']}: {row['start_sec']:.2f}-{row['end_sec']:.2f}s"
+                    for row in rows
+                    if max(0.0, min(r.end_sec, row["end_sec"]) - max(r.start_sec, row["start_sec"])) > 0}
+            if hits:
+                note = ("Reused segment overlaps " + "; ".join(hits.values())
+                        + ". Previous asset reused — tweak caption/angle before posting to another channel.")
+                conn.execute("UPDATE candidates SET overlap_info=?, reuse_note=? WHERE id=?",
+                             (jdump(hits), note, cid))
     return {"created": len(created), "ids": created}
 
 
@@ -139,6 +156,80 @@ def create_clip(body: ClipExportRequest):
 @router.post("/train-genre")
 def train_genre():
     return train_from_confirmed()
+
+
+@router.post("/batch-download")
+def batch_download(body: ClipBatchRequest):
+    """Zip selected rendered clips (mp4 + optional .ass/thumbnail) and stream it."""
+    placeholders = ",".join("?" * len(body.clip_ids))
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT id, filename, output_path, thumb_path, ass_path FROM clips WHERE id IN ({placeholders})",
+            body.clip_ids,
+        ).fetchall()
+    if not rows:
+        raise HTTPException(404, "No clips found")
+    buf = io.BytesIO()
+    added = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for row in rows:
+            for key, fallback_suffix in (("output_path", ".mp4"), ("ass_path", ".ass"), ("thumb_path", ".jpg")):
+                p = row[key]
+                if not p:
+                    continue
+                fp = Path(p)
+                if not fp.is_file():
+                    continue
+                # keep names unique across clips
+                arcname = fp.name if key == "output_path" else f"{Path(row['filename']).stem}{fallback_suffix}"
+                zf.write(fp, arcname=arcname)
+                if key == "output_path":
+                    added += 1
+    if added == 0:
+        raise HTTPException(404, "No clip media files found on disk")
+    buf.seek(0)
+    headers = {"Content-Disposition": 'attachment; filename="emc2_clips.zip"'}
+    return StreamingResponse(buf, media_type="application/zip", headers=headers)
+
+
+@router.post("/batch-delete")
+def batch_delete(body: ClipBatchRequest):
+    """Delete selected clips (DB rows + media files) and report freed space."""
+    placeholders = ",".join("?" * len(body.clip_ids))
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT id, output_path, thumb_path, ass_path FROM clips WHERE id IN ({placeholders})",
+            body.clip_ids,
+        ).fetchall()
+        if not rows:
+            raise HTTPException(404, "No clips found")
+        if body.dry_run:
+            freed = 0
+            for row in rows:
+                for key in ("output_path", "thumb_path", "ass_path"):
+                    p = row[key]
+                    if p and Path(p).is_file():
+                        try:
+                            freed += Path(p).stat().st_size
+                        except OSError:
+                            pass
+            return {"deleted_count": len(rows), "freed_mb": round(freed / (1024 * 1024), 2), "dry_run": True}
+        conn.execute(f"DELETE FROM clips WHERE id IN ({placeholders})", body.clip_ids)
+    freed = 0
+    for row in rows:
+        for key in ("output_path", "thumb_path", "ass_path"):
+            p = row[key]
+            if not p:
+                continue
+            fp = Path(p)
+            if fp.is_file():
+                try:
+                    freed += fp.stat().st_size
+                    fp.unlink()
+                except OSError:
+                    pass
+    sync_workbook()
+    return {"deleted_count": len(rows), "freed_mb": round(freed / (1024 * 1024), 2)}
 
 
 @router.get("/{clip_id}")
