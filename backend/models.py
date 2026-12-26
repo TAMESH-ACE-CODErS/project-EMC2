@@ -16,6 +16,7 @@ class ProjectCreate(BaseModel):
     mode: Mode = "semi_auto"
     allowed_genres: list[str] = Field(default_factory=list)
     min_confidence_pct: float = 50.0
+    auto_transcribe: bool | None = None  # None = derive from mode (auto -> ON)
     field_ownership: dict[str, str] = Field(default_factory=lambda: {
         "moment_detection": "ai",
         "genre_classification": "ai",
@@ -32,6 +33,7 @@ class ProjectUpdate(BaseModel):
     field_ownership: dict[str, str] | None = None
     allowed_genres: list[str] | None = None
     min_confidence_pct: float | None = None
+    auto_transcribe: bool | None = None
 
 
 class SourceCreate(BaseModel):

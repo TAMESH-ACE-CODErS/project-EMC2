@@ -20,13 +20,16 @@ def list_projects():
 
 @router.post("", status_code=201)
 def create_project(body: ProjectCreate):
+    # Default the auto-transcribe preference to ON for Auto-mode projects.
+    auto_tr = body.auto_transcribe if body.auto_transcribe is not None else (body.mode == "auto")
     with get_conn() as conn:
         cur = conn.execute("""
             INSERT INTO projects(name,description,mode,field_ownership_json,
-                                 allowed_genres_json,min_confidence_pct,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?)
+                                 allowed_genres_json,min_confidence_pct,auto_transcribe,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)
         """, (body.name, body.description, body.mode, jdump(body.field_ownership),
-              jdump(body.allowed_genres), body.min_confidence_pct, now_iso(), now_iso()))
+              jdump(body.allowed_genres), body.min_confidence_pct, int(auto_tr),
+              now_iso(), now_iso()))
         pid = cur.lastrowid
         conn.execute("INSERT OR IGNORE INTO automation_settings(project_id) VALUES (?)", (pid,))
         conn.execute("INSERT OR IGNORE INTO retention_policies(project_id) VALUES (?)", (pid,))
@@ -51,6 +54,8 @@ def update_project(project_id: int, body: ProjectUpdate):
     fields = {
         "name": body.name, "description": body.description, "mode": body.mode,
         "min_confidence_pct": body.min_confidence_pct,
+        "auto_transcribe": (int(body.auto_transcribe)
+                            if body.auto_transcribe is not None else None),
     }
     if body.field_ownership is not None:
         fields["field_ownership_json"] = jdump(body.field_ownership)

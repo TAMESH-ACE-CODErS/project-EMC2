@@ -265,6 +265,16 @@ input[type="checkbox"] { accent-color: var(--gold); width: 14px; height: 14px; c
   font-family: var(--mono); font-size: 10px; color: var(--text-2); cursor: default;
 }
 .tooltip b { color: var(--gold); }
+.info-wrap { position: relative; display: inline-flex; align-items: center; margin-left: 6px; }
+.info-btn {
+  width: 20px; height: 20px; border-radius: 50%; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--gold-line); background: transparent; color: var(--muted);
+  cursor: pointer; transition: all .14s;
+}
+.info-btn:hover, .info-btn:focus { color: var(--gold); background: var(--gold-dim); outline: none; }
+.transcript-info { width: 320px; grid-template-columns: 1fr; gap: 6px; }
+.transcript-info span { line-height: 1.5; }
 .status-pill {
   display: inline-block; padding: 2px 7px; border-radius: 2px;
   font-family: var(--mono); font-size: 9px; text-transform: uppercase; letter-spacing: .08em;

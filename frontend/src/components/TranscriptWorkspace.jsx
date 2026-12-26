@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Play, Pause, Scissors, Sparkles, ChevronLeft, ChevronRight, Film, Captions, Volume2 } from 'lucide-react'
+import { Play, Pause, Scissors, Sparkles, ChevronLeft, ChevronRight, Film, Captions, Volume2, Info, ScanLine } from 'lucide-react'
 import { api, fmtTime } from '../api.js'
 
 function groupSentences(words) {
@@ -31,6 +31,10 @@ export default function TranscriptWorkspace({
   const [busy, setBusy] = useState(false)
   const [checked, setChecked] = useState([])
   const lastCheckRef = useRef(-1)
+  const [autoTr, setAutoTr] = useState(!!project?.auto_transcribe)
+  const [showInfo, setShowInfo] = useState(false)
+  const [trBusy, setTrBusy] = useState(false)
+  const autoTrTriedRef = useRef(null)
   const [opts, setOpts] = useState({
     aspect_ratio: '9:16', crop_mode: 'blurred_bg',
     captions_enabled: false, watermark_enabled: false, watermark_preset_id: null,
@@ -53,6 +57,55 @@ export default function TranscriptWorkspace({
   const sentences = useMemo(() => groupSentences(words), [words])
   const activeWord = words.findIndex((w) => now >= w.start && now <= w.end)
   const srcUrl = activeSource ? `/api/sources/${activeSource.id}/media` : ''
+
+  // Keep the checkbox in sync with the persisted per-project preference.
+  useEffect(() => { setAutoTr(!!project?.auto_transcribe) },
+    [project?.id, project?.auto_transcribe])
+
+  const toggleAutoTr = async (e) => {
+    const checked = e.target.checked
+    setAutoTr(checked)
+    if (!project?.id) return
+    try {
+      await api.patch(`/api/projects/${project.id}`, { auto_transcribe: checked })
+    } catch (err) {
+      setAutoTr(!checked)
+      notify(err.message, true)
+    }
+  }
+
+  const runTranscribe = async () => {
+    if (!activeSource || trBusy) return
+    autoTrTriedRef.current = activeSource.id
+    setTrBusy(true)
+    try {
+      const r = await api.post(`/api/sources/${activeSource.id}/transcribe`, {})
+      notify(`Transcribed ${r.words.length} words (${r.model_version})`)
+      await onTranscriptChanged?.(activeSource.id)
+    } catch (e) { notify(e.message, true) } finally { setTrBusy(false) }
+  }
+
+  // Auto-transcribe: when a source without a cached transcript becomes active,
+  // run local faster-whisper once (backend skips when a cache exists).
+  useEffect(() => {
+    if (!autoTr || !activeSource) return
+    if (transcript?.source_id !== activeSource.id) return // transcript not loaded yet
+    if (words.length > 0 || autoTrTriedRef.current === activeSource.id) return
+    autoTrTriedRef.current = activeSource.id
+    let cancelled = false
+    ;(async () => {
+      setTrBusy(true)
+      try {
+        const r = await api.post(`/api/sources/${activeSource.id}/transcribe`, {})
+        if (cancelled) return
+        notify(`Auto-transcribed ${r.words.length} words (${r.model_version})`)
+        await onTranscriptChanged?.(activeSource.id)
+      } catch (e) { if (!cancelled) notify(e.message, true) }
+      finally { if (!cancelled) setTrBusy(false) }
+    })()
+    return () => { cancelled = true }
+  }, [autoTr, activeSource?.id, transcript?.source_id, words.length,
+      onTranscriptChanged, notify])
 
   const seek = (t) => {
     const clamped = Math.max(0, Math.min(duration || t, t))
@@ -92,6 +145,18 @@ export default function TranscriptWorkspace({
     if (!activeSource) return
     setBusy(true)
     try {
+      // Auto-transcribe before detection so the transcript box reflects the words
+      // the detector used (backend reuses its own cache when present).
+      if (autoTr && words.length === 0) {
+        autoTrTriedRef.current = activeSource.id
+        const t = await api.post(`/api/sources/${activeSource.id}/transcribe`, {})
+        await onTranscriptChanged?.(activeSource.id)
+        if (!t.words?.length) {
+          notify('Transcription produced no words — detection needs spoken content', true)
+          setBusy(false)
+          return
+        }
+      }
       const r = await api.post('/api/clips/candidates', {
         source_id: activeSource.id, project_id: project.id,
       })
@@ -232,8 +297,45 @@ export default function TranscriptWorkspace({
 
       <div className="card">
         <div className="card-head">
-          <div className="card-title"><Captions size={14} /> <span className="card-num">05</span> Transcript-Alongside-Video</div>
+          <div className="card-title"><Captions size={14} /> <span className="card-num">05</span> Transcript-Alongside-Video
+            <span className="info-wrap">
+              <button type="button" className="info-btn" aria-label="About this panel"
+                onClick={() => setShowInfo((v) => !v)}
+                onMouseEnter={() => setShowInfo(true)}
+                onMouseLeave={() => setShowInfo(false)}
+                onFocus={() => setShowInfo(true)}
+                onBlur={() => setShowInfo(false)}>
+                <Info size={12} />
+              </button>
+              {showInfo && (
+                <div className="tooltip transcript-info" role="note">
+                  <b>WHY IT'S HERE</b>
+                  <span>Powers punchline-safe auto-clipping, word-to-seek playback and .ass captions.</span>
+                  <b>HOW TO USE</b>
+                  <span>1. Click any word to jump the video preview to that timestamp.</span>
+                  <span>2. Check sentence boxes (Shift-click a range) to select lines.</span>
+                  <span>3. Click "Create candidates from selected" or set Clip start/end.</span>
+                  <span>4. Leave Auto-transcribe checked to let EMC² generate transcripts automatically.</span>
+                </div>
+              )}
+            </span>
+          </div>
           <span className="tiny mono muted">{words.length} WORDS · CLICK WORD TO SEEK</span>
+        </div>
+        <div className="row row-wrap" style={{ marginBottom: 10, gap: 8 }}>
+          <label className="check">
+            <input type="checkbox" checked={autoTr} onChange={toggleAutoTr}
+              aria-label="Auto-transcribe new sources and before Detect candidates" />
+            Auto-transcribe new sources & before Detect candidates
+          </label>
+          {activeSource && words.length === 0 && (
+            <>
+              <button className="btn btn-sm" onClick={runTranscribe} disabled={trBusy}>
+                <ScanLine size={11} /> {trBusy ? 'Transcribing…' : 'Run Transcription'}
+              </button>
+              <span className="tiny muted">local faster-whisper · cached in SQLite</span>
+            </>
+          )}
         </div>
         {sentences.length > 0 && (
           <div className="row row-wrap" style={{ marginBottom: 10, gap: 8 }}>
@@ -250,7 +352,11 @@ export default function TranscriptWorkspace({
         )}
         <div className="transcript">
           {sentences.length === 0 ? (
-            <div className="empty">Run transcription to see word-level timestamps here</div>
+            <div className="empty">
+              {activeSource
+                ? 'No word timestamps yet — hit Run Transcription above, or leave Auto-transcribe checked.'
+                : 'Import a source first, then transcribe to unlock word-level timestamps.'}
+            </div>
           ) : sentences.map((grp, idx) => {
             const st = grp[0].start
             const en = grp[grp.length - 1].end

@@ -4,7 +4,7 @@ import { api, fmtTime } from '../api.js'
 import { validateUrl } from '../urlUtils.js'
 
 export default function SourcePanel({
-  projectId, sources, activeSource, onSelect, onChanged, notify,
+  projectId, project, sources, activeSource, onSelect, onChanged, notify,
 }) {
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
@@ -27,6 +27,7 @@ export default function SourcePanel({
       notify(`Imported: ${s.source_name}`)
       onSelect(s.id)
       await onChanged()
+      autoTranscribe(s.id)
     } catch (e) { notify(e.message, true) } finally { setBusy(false) }
   }
 
@@ -41,7 +42,16 @@ export default function SourcePanel({
       notify(`Loaded local file: ${s.source_name}`)
       onSelect(s.id)
       await onChanged()
+      autoTranscribe(s.id)
     } catch (e) { notify(e.message, true) } finally { setBusy(false) }
+  }
+
+  // Auto-transcribe runs in the background when the project preference is ON.
+  const autoTranscribe = (sourceId) => {
+    if (!project?.auto_transcribe) return
+    api.post(`/api/sources/${sourceId}/transcribe`, {})
+      .then((r) => notify(`Auto-transcribed ${r.words.length} words (${r.model_version})`))
+      .catch((e) => notify(`Auto-transcribe failed: ${e.message}`, true))
   }
 
   const transcribe = async () => {

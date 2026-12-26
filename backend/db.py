@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS projects (
     field_ownership_json TEXT NOT NULL DEFAULT '{}',
     allowed_genres_json TEXT NOT NULL DEFAULT '[]',
     min_confidence_pct REAL NOT NULL DEFAULT 50.0,
+    auto_transcribe INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -283,6 +284,16 @@ def init_db() -> None:
     ensure_dirs()
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        # Migrate pre-existing DBs: per-project auto-transcribe preference.
+        # Runs exactly once (the ALTER fails once the column exists).
+        try:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN auto_transcribe INTEGER NOT NULL DEFAULT 0"
+            )
+            # Default ON for existing Auto-mode projects, matching new-project behavior.
+            conn.execute("UPDATE projects SET auto_transcribe=1 WHERE mode='auto'")
+        except sqlite3.OperationalError:
+            pass  # column already exists
         conn.execute(
             "INSERT OR IGNORE INTO app_settings(key, value_json) VALUES ('kill_switch', 'false')"
         )

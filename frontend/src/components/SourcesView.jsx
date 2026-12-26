@@ -24,6 +24,7 @@ export default function SourcesView({
     <div className="split-grid">
       <SourcePanel
         projectId={project.id}
+        project={project}
         sources={sources}
         activeSource={activeSource}
         onSelect={onSelect}
