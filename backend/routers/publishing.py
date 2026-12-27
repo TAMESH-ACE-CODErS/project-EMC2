@@ -57,7 +57,7 @@ def list_queue(project_id: int | None = None):
 @router.post("/queue")
 def add_to_queue(body: QueuePublishIn):
     return scheduler.queue_clip(body.project_id, body.clip_id, body.platform,
-                                body.scheduled_at, body.approved)
+                                body.scheduled_at, body.approved, body.description)
 
 
 @router.post("/run")

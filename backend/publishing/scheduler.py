@@ -44,7 +44,8 @@ def _in_window(windows: list[str]) -> bool:
 
 
 def queue_clip(project_id: int, clip_id: int, platform: str = "youtube",
-               scheduled_at: str | None = None, approved: bool = False) -> dict:
+               scheduled_at: str | None = None, approved: bool = False,
+               description: str | None = None) -> dict:
     with get_conn() as conn:
         clip = conn.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone()
     if not clip:
@@ -59,14 +60,15 @@ def queue_clip(project_id: int, clip_id: int, platform: str = "youtube",
         reasons.append(f"approval_threshold {g['approval_threshold_pct']}% not met")
     if reasons:
         return {"queued": False, "blocked": True, "reasons": reasons}
+    desc = (description or (clip["reuse_note"] if "reuse_note" in clip.keys() else "") or "").strip() or None
     with get_conn() as conn:
         cur = conn.execute("""
             INSERT INTO publish_queue(project_id,clip_id,platform,scheduled_at,status,
-                                      approval_required,approved_by_user,created_at)
-            VALUES (?,?,?,?,'queued',?,?,?)
+                                      approval_required,approved_by_user,description,created_at)
+            VALUES (?,?,?,?,'queued',?,?,?,?)
         """, (project_id, clip_id, platform, scheduled_at or now_iso(),
               1 if g["approval_threshold_pct"] > 0 else 0,
-              1 if approved else 0, now_iso()))
+              1 if approved else 0, desc, now_iso()))
         qid = cur.lastrowid
     sync_workbook()
     with get_conn() as conn:
@@ -98,7 +100,8 @@ def export_bundle(queue_id: int) -> dict:
         "genre_confidence": clip["genre_confidence"],
         "quality_overall": clip["quality_overall"],
         "title": title_for_clip(clip, sugg),
-        "description": (jload(sugg["caption_versions_json"], [""]) or [""])[0] if sugg else "",
+        "description": (q["description"] if "description" in q.keys() and q["description"] else
+                        ((jload(sugg["caption_versions_json"], [""]) or [""])[0] if sugg else "")),
         "hashtags": jload(sugg["hashtags_json"], []) if sugg else [],
         "note": "Export bundle — manual upload fallback for unverified/unsupported platforms.",
     }
@@ -172,9 +175,11 @@ def publish_due(project_id: int | None = None) -> dict:
         try:
             if not get_credentials():
                 raise RuntimeError("YouTube OAuth not connected")
+            desc = (q["description"] if "description" in q.keys() and q["description"] else
+                    ((jload(sugg["caption_versions_json"], [""]) or [""])[0] if sugg else ""))
             up = youtube.upload_video(
                 clip["output_path"], title_for_clip(clip, sugg),
-                description=(jload(sugg["caption_versions_json"], [""]) or [""])[0] if sugg else "",
+                description=desc,
                 tags=jload(sugg["hashtags_json"], []),
             )
             with get_conn() as conn:

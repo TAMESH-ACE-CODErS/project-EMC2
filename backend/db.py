@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS publish_queue (
     error TEXT,
     approval_required INTEGER NOT NULL DEFAULT 1,
     approved_by_user INTEGER NOT NULL DEFAULT 0,
+    description TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -306,6 +307,7 @@ def init_db() -> None:
             ("clips", "overlap_info TEXT"),
             ("clips", "reuse_note TEXT"),
             ("clips", "target_channel TEXT"),
+            ("publish_queue", "description TEXT"),
         ):
             try:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col}")

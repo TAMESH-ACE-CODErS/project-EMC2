@@ -9,7 +9,6 @@ export default function SourcePanel({
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState(false)
-  const [deleteRaw, setDeleteRaw] = useState(false)
   const urlError = url.trim() ? validateUrl(url) : ''
 
   const addUrl = async () => {
@@ -137,25 +136,30 @@ export default function SourcePanel({
               }} />
             <span>I have rights to clip this source</span>
           </label>
-          <label className="check" style={{ marginBottom: 10 }}>
-            <input type="checkbox" checked={deleteRaw}
-              onChange={async (e) => {
-                setDeleteRaw(e.target.checked)
-                if (!e.target.checked) return
-                const ok = window.confirm(`Delete the raw source file for "${activeSource.source_name}"? Exported clips and SQLite records are kept.`)
-                if (!ok) { setDeleteRaw(false); return }
+          <div style={{ marginBottom: 10 }}>
+            <button className="btn btn-sm" style={{ width: '100%', justifyContent: 'center' }}
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true)
                 try {
-                  await api.delete(`/api/sources/${activeSource.id}/raw`)
-                  notify('Raw source file deleted')
+                  const preview = await api.delete(`/api/sources/${activeSource.id}/raw?dry_run=true`)
+                  const ok = window.confirm(
+                    `Delete raw source file "${preview.file || activeSource.source_name}"?\n\nThis will free about ${preview.freed_mb} MB.\nExported clips, transcripts, and SQLite records are kept.\n\nThis cannot be undone.`
+                  )
+                  if (!ok) return
+                  const r = await api.delete(`/api/sources/${activeSource.id}/raw`)
+                  notify(`Deleted raw source (${r.freed_mb} MB freed)`)
                   await onChanged()
                 } catch (err) {
                   notify(err.message, true)
                 } finally {
-                  setDeleteRaw(false)
+                  setBusy(false)
                 }
-              }} />
-            <span>Delete raw source after export</span>
-          </label>
+              }}>
+              Delete raw source after export
+            </button>
+            <div className="tiny muted" style={{ marginTop: 6 }}>Optional · removes only the downloaded source file (keeps clips & DB)</div>
+          </div>
           <button className="btn btn-block" onClick={transcribe} disabled={busy}>
             <ScanLine size={13} /> {busy ? 'Working…' : 'Transcribe word timestamps'}
           </button>

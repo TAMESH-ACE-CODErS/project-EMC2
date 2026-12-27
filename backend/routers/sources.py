@@ -105,20 +105,30 @@ def source_media(source_id: int):
 
 
 @router.delete("/{source_id}/raw")
-def delete_raw(source_id: int):
+def delete_raw(source_id: int, dry_run: bool = False):
     """Delete only the raw source file; DB rows and exported clips are kept."""
     with get_conn() as conn:
-        row = conn.execute("SELECT file_path FROM sources WHERE id=?", (source_id,)).fetchone()
-    if not row:
-        raise HTTPException(404, "Source not found")
+        row = conn.execute("SELECT id, file_path, source_name FROM sources WHERE id=?", (source_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Source not found")
+        active = conn.execute(
+            "SELECT COUNT(*) AS n FROM candidates WHERE source_id=? AND gate_status IN ('pending_user','accepted')",
+            (source_id,),
+        ).fetchone()["n"]
+    if active:
+        raise HTTPException(409, f"Source still has {active} unexported/active candidate(s). Export or reject them before deleting the raw file.")
     p = row["file_path"]
     if not p or not Path(p).is_file():
         raise HTTPException(404, "Source file not found")
+    fp = Path(p)
+    size_mb = round(fp.stat().st_size / (1024 * 1024), 2)
+    if dry_run:
+        return {"deleted": False, "dry_run": True, "source_name": row["source_name"], "freed_mb": size_mb, "file": fp.name}
     try:
-        Path(p).unlink()
+        fp.unlink()
     except OSError as exc:
         raise HTTPException(500, str(exc))
-    return {"deleted": True}
+    return {"deleted": True, "source_name": row["source_name"], "freed_mb": size_mb, "file": fp.name}
 
 
 @router.get("/{source_id}/probe")

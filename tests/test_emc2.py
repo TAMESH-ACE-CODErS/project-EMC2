@@ -238,7 +238,9 @@ def test_concat_filter_cmd_normalizes_audio():
     f = c.concat_filter_cmd("ffmpeg", ["a.mp4", "b.mp4"], "out.mp4")
     assert f[f.index("-ar") + 1] == "44100"
     assert f[f.index("-ac") + 1] == "2"
-    assert "concat=n=2:v=1:a=1[v][a]" in f[f.index("-filter_complex") + 1]
+    fc = f[f.index("-filter_complex") + 1]
+    assert "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo" in fc
+    assert "concat=n=2:v=1:a=1[v][a]" in fc
 
 
 def test_detect_moments_allows_bridge_overlap_not_near_duplicate():
