@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { Link2, Upload, ScanLine, ShieldCheck, FileVideo } from 'lucide-react'
 import { api, fmtTime } from '../api.js'
 import { validateUrl } from '../urlUtils.js'
@@ -8,6 +8,7 @@ export default function SourcePanel({
 }) {
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [drag, setDrag] = useState(false)
   const urlError = url.trim() ? validateUrl(url) : ''
 
@@ -17,6 +18,8 @@ export default function SourcePanel({
       if (url.trim()) notify(invalid, true)
       return
     }
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const fd = new FormData()
@@ -28,7 +31,7 @@ export default function SourcePanel({
       onSelect(s.id)
       await onChanged()
       autoTranscribe(s.id)
-    } catch (e) { notify(e.message, true) } finally { setBusy(false) }
+    } catch (e) { notify(e.message, true) } finally { setBusy(false); busyRef.current = false }
   }
 
   const upload = async (file) => {

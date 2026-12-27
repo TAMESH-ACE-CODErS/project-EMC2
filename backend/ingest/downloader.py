@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import shutil
+import time
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -23,6 +25,52 @@ ALLOWED_COOKIE_BROWSERS = {
     "chrome", "firefox", "edge", "brave", "chromium", "opera", "vivaldi", "safari",
 }
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+_INFLIGHT_URLS: set[str] = set()
+
+
+def _is_downloading(url: str) -> bool:
+    return url in _INFLIGHT_URLS
+
+
+def _claim_url(url: str) -> bool:
+    if url in _INFLIGHT_URLS:
+        return False
+    _INFLIGHT_URLS.add(url)
+    return True
+
+
+def _release_url(url: str) -> None:
+    _INFLIGHT_URLS.discard(url)
+
+
+def _cleanup_dir(path: Path) -> None:
+    try:
+        shutil.rmtree(path, ignore_errors=False)
+    except FileNotFoundError:
+        return
+    except (PermissionError, OSError):
+        # Best-effort: leave no crash on Windows file-lock races.
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+        except Exception:
+            return
+
+
+def _move_with_retry(src: Path, dst: Path, attempts: int = 10, delay: float = 0.5) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    last_exc: Exception | None = None
+    for i in range(max(1, attempts)):
+        try:
+            os.replace(str(src), str(dst))
+            return dst
+        except (PermissionError, OSError) as exc:
+            last_exc = exc
+            if i < attempts - 1:
+                time.sleep(delay * (i + 1))
+    if last_exc:
+        raise last_exc
+    return dst
 
 
 class IngestError(Exception):
@@ -275,10 +323,14 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         )
 
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    temp_dir = DOWNLOAD_DIR / f"download_{uuid.uuid4().hex[:12]}"
+    if not _claim_url(clean_url):
+        raise IngestError("already_downloading", "This URL is already downloading. Wait for it to finish.", status_code=409)
+    temp_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg_location = _resolve_ffmpeg_location()
     ydl_log = _YdlLogCollector()
     opts = {
-        "outtmpl": str(DOWNLOAD_DIR / "%(id)s.%(ext)s"),
+        "outtmpl": str(temp_dir / "%(id)s.%(ext)s"),
         # Fast, clip-friendly format: prefer <=1080p mp4 + m4a, then fall back.
         "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
         "merge_output_format": "mp4",
@@ -289,12 +341,14 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
         "quiet": True,
         "no_warnings": False,
         "download_archive": str(ARCHIVE_FILE),
-        "overwrites": False,
+        "overwrites": True,
+        "nopart": False,
+        "concurrent_fragment_downloads": 1,
         "socket_timeout": 30,
         "retries": 5,
         "fragment_retries": 5,
         "extractor_retries": 3,
-        "file_access_retries": 2,
+        "file_access_retries": 10,
         "noupdate": True,
         "logger": ydl_log,
     }
@@ -332,67 +386,80 @@ def download_url(project_id: int, url: str, cookies_from_browser: str | None = N
                 info = entries[0]
             filepath = ydl.prepare_filename(info)
             if not Path(filepath).is_file():
-                candidates = sorted(DOWNLOAD_DIR.glob(f"{info.get('id', '*')}.*"),
-                                    key=lambda p: p.stat().st_mtime, reverse=True)
+                candidates = sorted(
+                    list(temp_dir.glob(f"{info.get('id', '*')}.*")) + list(DOWNLOAD_DIR.glob(f"{info.get('id', '*')}.*")),
+                    key=lambda p: p.stat().st_mtime, reverse=True,
+                )
                 if not candidates:
                     raise IngestError("download_failed", "Download finished but the media file was not found.")
                 filepath = str(candidates[0])
             return info, str(filepath)
 
     try:
-        info, filepath = _extract_with(opts)
-    except IngestError as exc:
-        if exc.code != "extract_empty":
-            raise
-        # Empty extraction (no exception): some videos fail format negotiation
-        # but a plain pre-merged single file still works. Retry once, keep the
-        # first real cause if this also fails.
-        log.warning("[EMC2 INGEST] empty extraction for %s; retrying once with plain format", clean_url)
-        ydl_log.important.clear()
-        simple_opts = {k: v for k, v in opts.items() if k != "merge_output_format"}
-        simple_opts["format"] = "b[height<=1080]/b/best"
         try:
-            info, filepath = _extract_with(simple_opts)
-        except Exception:
-            raise exc
-    except Exception as exc:
-        log.error("[EMC2 INGEST] yt-dlp extract failed for %s (node=%s ffmpeg=%s)",
-                  clean_url, node_exe or "missing", ffmpeg_location or "missing", exc_info=True)
-        if _is_ffmpeg_merge_error(exc):
-            # Graceful fallback: retry without any merge-required format so a
-            # pre-merged single-file stream can still be used when ffmpeg is absent.
-            log.warning(
-                "[EMC2 INGEST] ffmpeg merge unavailable (%s); retrying with no-merge format",
-                _clean_exc_text(exc),
-            )
-            fallback_opts = {k: v for k, v in opts.items()
-                              if k not in ("merge_output_format", "ffmpeg_location")}
-            fallback_opts["format"] = "b[height<=1080][ext=mp4]/best[height<=1080]/best"
-            try:
-                info, filepath = _extract_with(fallback_opts)
-            except IngestError:
+            info, filepath = _extract_with(opts)
+        except IngestError as exc:
+            if exc.code != "extract_empty":
                 raise
-            except Exception as exc2:
-                log.error("[EMC2 INGEST] yt-dlp fallback failed for %s", clean_url, exc_info=True)
-                raise classify_ingest_exception(exc2) from exc2
-        else:
-            raise classify_ingest_exception(exc) from exc
+            # Empty extraction (no exception): some videos fail format negotiation
+            # but a plain pre-merged single file still works. Retry once, keep the
+            # first real cause if this also fails.
+            log.warning("[EMC2 INGEST] empty extraction for %s; retrying once with plain format", clean_url)
+            ydl_log.important.clear()
+            simple_opts = {k: v for k, v in opts.items() if k != "merge_output_format"}
+            simple_opts["format"] = "b[height<=1080]/b/best"
+            try:
+                info, filepath = _extract_with(simple_opts)
+            except Exception:
+                raise exc
+        except Exception as exc:
+            log.error("[EMC2 INGEST] yt-dlp extract failed for %s (node=%s ffmpeg=%s)",
+                      clean_url, node_exe or "missing", ffmpeg_location or "missing", exc_info=True)
+            if _is_ffmpeg_merge_error(exc):
+                # Graceful fallback: retry without any merge-required format so a
+                # pre-merged single-file stream can still be used when ffmpeg is absent.
+                log.warning(
+                    "[EMC2 INGEST] ffmpeg merge unavailable (%s); retrying with no-merge format",
+                    _clean_exc_text(exc),
+                )
+                fallback_opts = {k: v for k, v in opts.items()
+                                  if k not in ("merge_output_format", "ffmpeg_location")}
+                fallback_opts["format"] = "b[height<=1080][ext=mp4]/best[height<=1080]/best"
+                try:
+                    info, filepath = _extract_with(fallback_opts)
+                except IngestError:
+                    raise
+                except Exception as exc2:
+                    log.error("[EMC2 INGEST] yt-dlp fallback failed for %s", clean_url, exc_info=True)
+                    raise classify_ingest_exception(exc2) from exc2
+            else:
+                raise classify_ingest_exception(exc) from exc
 
-    try:
-        with get_conn() as conn:
-            cur = conn.execute(
-                """INSERT INTO sources(project_id,kind,source_name,source_id,url,file_path,created_at)
-                   VALUES (?,'url',?,?,?,?,?)""",
-                (project_id, info.get("title") or clean_url[:120], str(info.get("id") or ""),
-                 clean_url, str(filepath), now_iso()),
-            )
-            sid = cur.lastrowid
-        meta = probe_source(sid)
-        with get_conn() as conn:
-            row = conn.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
-    except Exception as exc:
-        err = classify_ingest_exception(exc)
-        if err.code == "download_failed":
-            err = IngestError("probe_failed", f"Downloaded media could not be probed: {_clean_exc_text(exc)}")
-        raise err from exc
-    return {**dict(row), "probe": meta, "uploader": info.get("uploader"), "channel": info.get("channel")}
+        # Promote the finished file out of the per-request temp dir so no .part/-Frag*
+        # cleanup races with other downloads, then retry move for transient WinError 32.
+        final_path = DOWNLOAD_DIR / Path(filepath).name
+        if Path(filepath).resolve() != final_path.resolve():
+            final_path = _move_with_retry(Path(filepath), final_path)
+            filepath = str(final_path)
+
+        try:
+            with get_conn() as conn:
+                cur = conn.execute(
+                    """INSERT INTO sources(project_id,kind,source_name,source_id,url,file_path,created_at)
+                       VALUES (?,'url',?,?,?,?,?)""",
+                    (project_id, info.get("title") or clean_url[:120], str(info.get("id") or ""),
+                     clean_url, str(filepath), now_iso()),
+                )
+                sid = cur.lastrowid
+            meta = probe_source(sid)
+            with get_conn() as conn:
+                row = conn.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
+        except Exception as exc:
+            err = classify_ingest_exception(exc)
+            if err.code == "download_failed":
+                err = IngestError("probe_failed", f"Downloaded media could not be probed: {_clean_exc_text(exc)}")
+            raise err from exc
+        return {**dict(row), "probe": meta, "uploader": info.get("uploader"), "channel": info.get("channel")}
+    finally:
+        _release_url(clean_url)
+        _cleanup_dir(temp_dir)

@@ -7,7 +7,7 @@ from pathlib import Path
 from backend.intelligence.boundaries import detect_moments, snap_boundaries, snap_end_forward
 from backend.intelligence.genre import score_genres
 from backend.intelligence.quality import boundary_quality, context_completeness
-from backend.ingest.downloader import _YdlLogCollector, classify_ytdlp_error, normalize_media_url
+from backend.ingest.downloader import _YdlLogCollector, _claim_url, _is_downloading, _release_url, classify_ytdlp_error, normalize_media_url
 from backend.jobs import clip_filename
 from backend.media import ffmpeg_cmds as c
 from backend.media.outro import resolve_outro_text
@@ -283,3 +283,15 @@ def test_detect_moments_prefers_topic_transition_break():
     starts = [m["start_sec"] for m in moments]
     ends = [m["end_sec"] for m in moments]
     assert any(e <= 4.2 for e in ends) or any(s >= 3.8 for s in starts)
+
+
+def test_url_inflight_lock():
+    url = "https://www.youtube.com/watch?v=abc123"
+    assert not _is_downloading(url)
+    assert _claim_url(url)
+    assert _is_downloading(url)
+    assert not _claim_url(url)  # second claim rejected
+    _release_url(url)
+    assert not _is_downloading(url)
+    assert _claim_url(url)
+    _release_url(url)
