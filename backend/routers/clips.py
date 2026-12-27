@@ -14,11 +14,12 @@ from ..db import get_conn, jdump, now_iso
 from ..intelligence.genre import available_genres, train_from_confirmed
 from ..jobs import detect_candidates, export_clip
 from ..models import (
+    BatchDeleteCreate,
+    BatchDownloadCreate,
     CandidateBatchCreate,
     CandidateBulkAction,
     CandidateExportBatch,
     CandidatesRequest,
-    ClipBatchRequest,
     ClipExportRequest,
     ClipUpdate,
 )
@@ -159,7 +160,7 @@ def train_genre():
 
 
 @router.post("/batch-download")
-def batch_download(body: ClipBatchRequest):
+def batch_download(body: BatchDownloadCreate):
     """Zip selected rendered clips (mp4 + optional .ass/thumbnail) and stream it."""
     placeholders = ",".join("?" * len(body.clip_ids))
     with get_conn() as conn:
@@ -193,7 +194,7 @@ def batch_download(body: ClipBatchRequest):
 
 
 @router.post("/batch-delete")
-def batch_delete(body: ClipBatchRequest):
+def batch_delete(body: BatchDeleteCreate):
     """Delete selected clips (DB rows + media files) and report freed space."""
     placeholders = ",".join("?" * len(body.clip_ids))
     with get_conn() as conn:

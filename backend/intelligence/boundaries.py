@@ -216,9 +216,8 @@ def detect_moments(
             raw_end = tcut
 
         st, en, _ = snap_boundaries(words, raw_start, raw_end, 0.6, 0.8, 2.0, duration)
-        st = max(cursor if not allow_overlap else max(0.0, raw_start - 0.5), st)
-        if not allow_overlap:
-            st = max(last_end, st)
+        floor = last_end if not allow_overlap else max(0.0, raw_start - 0.5)
+        st = max(floor, st)
         en = min(source_end, en)
         if en <= st + 1.5:
             st, en = raw_start, raw_end
@@ -230,9 +229,7 @@ def detect_moments(
         # If punchline snap pushed the end past a topic break into a new story,
         # pull back to the break when it still leaves a usable clip.
         if tcut is not None and en > tcut + 1.0 and (tcut - st) >= min_duration * 0.6:
-            en = min(en, snap_end_forward(words, tcut, source_end, end_pad_sec))
-            if en > tcut + 1.0:
-                en = tcut
+            en = tcut
         if en - st < min_duration and (source_end - st) >= min_duration:
             en = min(source_end, st + min_duration)
             en = snap_end_forward(words, en, source_end, end_pad_sec)
@@ -250,7 +247,10 @@ def detect_moments(
                 break
         if too_much:
             # advance past this duplicate window
-            cursor = (st + max(1.0, (en - st) * (1 - max_overlap_ratio))) if allow_overlap else en
+            if allow_overlap:
+                cursor = st + max(1.0, (en - st) * (1 - max_overlap_ratio))
+            else:
+                cursor = en
             last_end = max(last_end, en)
             if cursor <= st:
                 cursor = en

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Layers, Check, X, Edit3, Send, Sparkles, Play, Download, Trash2 } from 'lucide-react'
+import { Layers, Check, X, Edit3, Send, Sparkles, Play, Download, Trash2, Copy } from 'lucide-react'
 import { api, fmtTime } from '../api.js'
 import ScoreBadge from './ScoreBadge.jsx'
 
@@ -95,7 +95,7 @@ export default function ReviewDeck({
         `Delete ${preview.deleted_count} clip(s) and remove their media files?\n\nThis will free about ${preview.freed_mb} MB. This cannot be undone.`
       )
       if (!ok) return
-      const r = await api.post('/api/clips/batch-delete', { clip_ids: clipChecked, dry_run: false })
+      const r = await api.post('/api/clips/batch-delete', { clip_ids: clipChecked })
       notify(`Deleted ${r.deleted_count} clip(s) · freed ${r.freed_mb} MB`)
       setClipChecked([])
       if (selected && clipChecked.includes(selected.id)) setSelectedId(null)
@@ -112,6 +112,29 @@ export default function ReviewDeck({
       })
       notify('Reuse note saved')
       await onChanged()
+    } catch (e) { notify(e.message, true) }
+  }
+
+  const copyDescription = async () => {
+    if (!selected) return
+    const parts = [selected.filename || `Clip #${selected.id}`]
+    if (selected.start_sec != null) parts.push(`${fmtTime(selected.start_sec)} → ${fmtTime(selected.end_sec)}`)
+    if (selected.reuse_note) parts.push(selected.reuse_note)
+    const tags = (selected.target_channel
+      ? [`#${String(selected.target_channel).replace(/^#/, '')}`]
+      : ['#shorts', '#clips'])
+    const text = [...parts, tags.join(' ')].join('\n')
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text)
+      else {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        ta.remove()
+      }
+      notify('Description + hashtags copied')
     } catch (e) { notify(e.message, true) }
   }
 
@@ -301,6 +324,7 @@ export default function ReviewDeck({
               <button className="btn btn-sm" onClick={() => { setEditing(true); setEditGenre(selected.confirmed_genre || selected.predicted_genre || '') }}>
                 <Edit3 size={11} /> E
               </button>
+              <button className="btn btn-sm" onClick={copyDescription}><Copy size={11} /> Copy Description + Hashtags</button>
               <button className="btn btn-sm" onClick={() => onResearch?.(selected)}><Sparkles size={11} /> Research</button>
               <button className="btn btn-sm btn-primary" onClick={queueSelected}><Send size={11} /> Queue</button>
             </div>

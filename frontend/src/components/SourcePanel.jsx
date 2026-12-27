@@ -9,6 +9,7 @@ export default function SourcePanel({
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState(false)
+  const [deleteRaw, setDeleteRaw] = useState(false)
   const urlError = url.trim() ? validateUrl(url) : ''
 
   const addUrl = async () => {
@@ -135,6 +136,25 @@ export default function SourcePanel({
                 await onChanged()
               }} />
             <span>I have rights to clip this source</span>
+          </label>
+          <label className="check" style={{ marginBottom: 10 }}>
+            <input type="checkbox" checked={deleteRaw}
+              onChange={async (e) => {
+                setDeleteRaw(e.target.checked)
+                if (!e.target.checked) return
+                const ok = window.confirm(`Delete the raw source file for "${activeSource.source_name}"? Exported clips and SQLite records are kept.`)
+                if (!ok) { setDeleteRaw(false); return }
+                try {
+                  await api.delete(`/api/sources/${activeSource.id}/raw`)
+                  notify('Raw source file deleted')
+                  await onChanged()
+                } catch (err) {
+                  notify(err.message, true)
+                } finally {
+                  setDeleteRaw(false)
+                }
+              }} />
+            <span>Delete raw source after export</span>
           </label>
           <button className="btn btn-block" onClick={transcribe} disabled={busy}>
             <ScanLine size={13} /> {busy ? 'Working…' : 'Transcribe word timestamps'}

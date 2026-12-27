@@ -104,6 +104,23 @@ def source_media(source_id: int):
     return FileResponse(row["file_path"])
 
 
+@router.delete("/{source_id}/raw")
+def delete_raw(source_id: int):
+    """Delete only the raw source file; DB rows and exported clips are kept."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT file_path FROM sources WHERE id=?", (source_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Source not found")
+    p = row["file_path"]
+    if not p or not Path(p).is_file():
+        raise HTTPException(404, "Source file not found")
+    try:
+        Path(p).unlink()
+    except OSError as exc:
+        raise HTTPException(500, str(exc))
+    return {"deleted": True}
+
+
 @router.get("/{source_id}/probe")
 def probe(source_id: int):
     try:

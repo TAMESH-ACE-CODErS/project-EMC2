@@ -111,7 +111,11 @@ class CandidateExportBatch(BaseModel):
     end_pad_sec: float = 1.2
 
 
-class ClipBatchRequest(BaseModel):
+class BatchDownloadCreate(BaseModel):
+    clip_ids: list[int] = Field(min_length=1, max_length=200)
+
+
+class BatchDeleteCreate(BaseModel):
     clip_ids: list[int] = Field(min_length=1, max_length=200)
     dry_run: bool = False
 

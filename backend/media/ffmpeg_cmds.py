@@ -213,7 +213,6 @@ def outro_endcard_cmd(
         "-i", str(audio),
         "-t", f"{duration:.3f}",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-        # shortcut: -ac 2 assumes the main clip is stereo; mono mains will fail concat
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", str(out),
     ]
 
@@ -236,7 +235,7 @@ def concat_filter_cmd(ffmpeg: str, segments: list[str | Path], out: str | Path) 
     return cmd + [
         "-filter_complex", "".join(parts), "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(out),
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2", "-movflags", "+faststart", str(out),
     ]
 
 
